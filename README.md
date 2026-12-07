@@ -2,8 +2,6 @@
 
 Bitcoin 主网量子铭刻工作台。上传文件或输入文本，在浏览器里生成 SegWit PQSB 金库，用 UniSat 或 OKX 钱包支付 Commit，随后广播 Reveal，将铭文直接交付给金库。
 
-[技术调研与网站方案](docs/pqsb-research.md)
-
 ## 本地运行
 
 ```sh
