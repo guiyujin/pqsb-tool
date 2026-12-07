@@ -18,7 +18,7 @@ const walletConnectRef = ref<InstanceType<typeof UniSatConnect> | null>(null)
       <div class="shell topbar-inner">
         <div class="brand-group">
           <div class="brand">
-            <span class="brand-mark" aria-hidden="true">Q</span>
+            <img class="brand-mark" src="/codecat.svg" width="34" height="34" alt="">
             <div>
               <div class="brand-title">QUANTUM <em>INSCRIPTIONS</em></div>
               <div class="brand-sub">PQSB SegWit v0 · Bitcoin Mainnet</div>
