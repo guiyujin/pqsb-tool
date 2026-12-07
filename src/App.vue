@@ -58,7 +58,8 @@ const walletConnectRef = ref<InstanceType<typeof UniSatConnect> | null>(null)
         </p>
       </section>
 
-      <UniSatInscribe v-show="activeTab === 'inscribe'" @connect-wallet="walletConnectRef?.openChooser()" />
+      <UniSatInscribe v-show="activeTab === 'inscribe'" @connect-wallet="walletConnectRef?.openChooser()"
+        @open-vaults="activeTab = 'vaults'" />
       <VaultManager v-if="activeTab === 'vaults'" />
       <RecentBlocks v-if="activeTab === 'blocks'" />
 

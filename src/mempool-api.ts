@@ -41,8 +41,12 @@ export async function fetchTxStatus(network: ExplorerNetwork, txid: string): Pro
   return (await res.json()) as TxStatus
 }
 
-export async function fetchTxHex(network: ExplorerNetwork, txid: string): Promise<string | null> {
-  const res = await fetch(`${explorerBase(network)}/api/tx/${txid}/hex`, { cache: 'no-store' })
+export async function fetchTxHex(network: ExplorerNetwork, txid: string, signal?: AbortSignal): Promise<string | null> {
+  const timeout = AbortSignal.timeout(12_000)
+  const res = await fetch(`${explorerBase(network)}/api/tx/${txid}/hex`, {
+    cache: 'no-store',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
   if (res.status === 404) return null
   if (!res.ok) throw new Error('读取交易原文失败。')
   const text = (await res.text()).trim()
@@ -54,7 +58,7 @@ export async function broadcastTxHex(
   tx: { id: string; hex: string },
   wallet?: Pick<BitcoinWalletProvider, 'pushTx'>,
 ): Promise<void> {
-  const lookup = () => fetchTxStatus(network, tx.id).catch(() => null)
+  const lookup = async () => (await fetchTxHex(network, tx.id).catch(() => null))?.toLowerCase() === tx.hex.toLowerCase()
   const checkTxid = (id: string) => {
     if (id.trim().toLowerCase() !== tx.id) {
       throw new Error(`广播返回的 TXID (${id}) 与预期 (${tx.id}) 不一致。`)
@@ -67,6 +71,7 @@ export async function broadcastTxHex(
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: tx.hex,
+      signal: AbortSignal.timeout(20_000),
     })
     const text = (await res.text()).trim()
     if (!res.ok) throw new Error(text || 'Mempool 广播交易失败。')
@@ -88,6 +93,15 @@ export async function fetchAddressUtxos(network: ExplorerNetwork, address: strin
   return (await res.json()) as AddressUtxo[]
 }
 
+export async function assertVaultHasNoSpend(network: ExplorerNetwork, address: string, signal: AbortSignal) {
+  const res = await fetch(`${explorerBase(network)}/api/address/${encodeURIComponent(address)}`, { cache: 'no-store', signal })
+  if (!res.ok) throw new Error('无法核对金库地址的花费记录。')
+  const stats = await res.json()
+  const counts = [stats?.chain_stats?.spent_txo_count, stats?.mempool_stats?.spent_txo_count]
+  if (counts.some((count) => !Number.isSafeInteger(count) || count < 0)) throw new Error('金库地址的花费记录不完整。')
+  if (counts.some((count) => count > 0)) throw new Error('该金库地址已有花费记录，PQSB 金库仅可签名一次。')
+}
+
 export async function fetchFundingTransaction(network: ExplorerNetwork, txid: string, signal: AbortSignal) {
   const res = await fetch(`${explorerBase(network)}/api/tx/${txid}`, { signal })
   if (!res.ok) throw new Error('无法读取入库交易。')
@@ -97,5 +111,5 @@ export async function fetchFundingTransaction(network: ExplorerNetwork, txid: st
 export async function fetchAddressTransactions(network: ExplorerNetwork, address: string, signal: AbortSignal) {
   const res = await fetch(`${explorerBase(network)}/api/address/${encodeURIComponent(address)}/txs`, { signal })
   if (!res.ok) throw new Error('无法读取金库交易记录。')
-  return (await res.json()) as FundingTransaction[]
+  return (await res.json()) as (FundingTransaction & { txid: string })[]
 }

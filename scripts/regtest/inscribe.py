@@ -14,7 +14,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Lock, Thread
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -24,6 +24,9 @@ MAX_BYTES = 100_000
 POSTAGE = 10_000
 SPEND_FEE = 2_200
 REGTEST_BUSY = Lock()
+LOCAL_UNLOCK_LOCK = Lock()
+LOCAL_UNLOCK_RUNNING = set()
+LOCAL_UNLOCK_ERRORS = {}
 
 
 def check(condition, message):
@@ -58,8 +61,8 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def command(args, cwd=None):
-    result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=90)
+def command(args, cwd=None, *, timeout=90):
+    result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=timeout)
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(f'{Path(args[0]).name} 执行失败：{detail[-400:]}')
@@ -97,7 +100,7 @@ def wait_for(process, log, read, ready):
     raise RuntimeError(f'{log.stem} 等待超时：{log.read_text(errors="replace")[-250:]}')
 
 
-def run_inscription(data, mime, *, test_unisat_builder=False):
+def run_inscription(data, mime, *, test_unisat_builder=False, test_browser_solver=False):
     validate(data, mime)
     pqsb = os.environ.get('PQSB_APP')
     if not pqsb or not (Path(pqsb) / 'qsb2').is_dir():
@@ -160,10 +163,11 @@ def run_inscription(data, mime, *, test_unisat_builder=False):
         mining_address = rpc('getnewaddress', '', 'bech32m', wallet=True)
         mine(101)
         pqsb_args = [sys.executable, '-m', 'qsb2', 'p2wsh']
-        lock, address = create_vault(work, 'regtest', '64', pqsb)
+        lock, address = create_vault(work, 'regtest', '80' if test_browser_solver else '64', pqsb)
         content = work / f'inscription.{FILES[mime]}'
         content.write_bytes(data)
-        postage = POSTAGE
+        postage = 20_000 if test_browser_solver else POSTAGE
+        spend_fee = 11 * 1_073 if test_browser_solver else SPEND_FEE
         if test_unisat_builder:
             fixture = ROOT / 'scripts/regtest/unisat_fixture.mjs'
             backup = str(work / 'unisat-order.json')
@@ -201,17 +205,26 @@ def run_inscription(data, mime, *, test_unisat_builder=False):
         destination = rpc('getnewaddress', '', 'bech32m', wallet=True)
         funding = work / 'funding.hex'
         funding.write_text(reveal['hex'])
-        spend_file = work / 'lock.spend.hex'
-        command([*pqsb_args, 'spend', str(lock), '--outpoint', point, '--amount', str(postage),
-                 '--to', destination, '--fee', str(SPEND_FEE), '--funding', str(funding)], cwd=pqsb)
-        spend = spend_file.read_text().strip()
+        if test_browser_solver:
+            fixture = work / 'browser-fixture.json'
+            fixture.write_text(json.dumps({
+                'vault': json.loads(lock.read_text()), 'funding': reveal['hex'], 'recipient': destination,
+                'utxo': {'txid': reveal['txid'], 'vout': 0, 'value': postage, 'status': {'confirmed': True}},
+                'fee': spend_fee,
+            }))
+            spend = command(['node', str(ROOT / 'scripts/regtest/browser_solver_fixture.mjs'), str(fixture)], timeout=900)
+        else:
+            spend_file = work / 'lock.spend.hex'
+            command([*pqsb_args, 'spend', str(lock), '--outpoint', point, '--amount', str(postage),
+                     '--to', destination, '--fee', str(SPEND_FEE), '--funding', str(funding)], cwd=pqsb)
+            spend = spend_file.read_text().strip()
         acceptance = rpc('testmempoolaccept', json.dumps([spend]))[0]
         check(acceptance['allowed'], f"解锁交易未通过节点策略：{acceptance.get('reject-reason', '未知原因')}")
         spend_txid = rpc('sendrawtransaction', spend)
         spend_height = mine(1)
         after = json.loads(read(f'/r/inscription/{inscription}'))
         check(after['satpoint'] == f'{spend_txid}:0:0' and after['sat'] == before['sat']
-              and after['address'] == destination and after['value'] == postage - SPEND_FEE
+              and after['address'] == destination and after['value'] == postage - spend_fee
               and read(f'/content/{inscription}') == data,
               '解锁后 ord 未确认同一聪和铭文随交易转移。')
         return {
@@ -221,8 +234,127 @@ def run_inscription(data, mime, *, test_unisat_builder=False):
             'revealHeight': reveal_height, 'spendHeight': spend_height, 'sat': before['sat'],
             'lockedSats': postage, 'releasedSats': after['value'],
             'inscriptionFeesSats': order['total_fees'],
-            'spendFeeSats': SPEND_FEE, 'spendVsize': acceptance['vsize'],
+            'spendFeeSats': spend_fee, 'spendVsize': acceptance['vsize'],
         }
+
+
+def local_unlock_app():
+    configured = os.environ.get('PQSB_APP')
+    if not configured:
+        return None
+    root = Path(configured).resolve()
+    suffix = '.exe' if os.name == 'nt' else ''
+    verifier = root / 'verifier' / 'target' / 'release' / f'qsb_verify{suffix}'
+    names = ('search_metal', 'search', 'search_armsha_cpu', 'search_shani_cpu', 'search_cpu')
+    if (root / 'qsb2' / '__main__.py').is_file() and os.access(verifier, os.X_OK) and any(
+        os.access(root / 'solver' / (name + suffix), os.X_OK) for name in names
+    ):
+        return root
+    return None
+
+
+def local_unlock_path(lock_id):
+    if not isinstance(lock_id, str) or not re.fullmatch(r'[a-f0-9]{64}', lock_id):
+        raise ValueError('金库标识无效。')
+    root = Path(os.environ.get('PQSB_UNLOCK_DIR', Path.home() / '.local/share/pqsb-tool/unlocks'))
+    return root / lock_id / 'LOCK.json'
+
+
+def local_unlock_status(lock_id):
+    path = local_unlock_path(lock_id)
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        record = {}
+    if record.get('spent_by'):
+        if not record.get('spend_hex'):
+            return {'state': 'failed', 'error': '本机记录已有签名标记，请导入原签名交易恢复。'}
+        return {'state': 'signed', 'txid': record['spent_by'], 'hex': record['spend_hex']}
+    with LOCAL_UNLOCK_LOCK:
+        if lock_id in LOCAL_UNLOCK_RUNNING:
+            return {'state': 'working'}
+        if lock_id in LOCAL_UNLOCK_ERRORS:
+            return {'state': 'failed', 'error': LOCAL_UNLOCK_ERRORS[lock_id]}
+    return {'state': 'idle'}
+
+
+def local_unlock_worker(lock_id, path, args, funding, pqsb):
+    error = None
+    try:
+        with TemporaryDirectory(dir=path.parent) as directory:
+            fund = Path(directory) / 'funding.hex'
+            fund.write_text(funding)
+            result = subprocess.run([sys.executable, '-m', 'qsb2', 'p2wsh', 'spend', str(path),
+                                     '--funding', str(fund), *args], cwd=pqsb,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode:
+                error = '本机求解器未生成交易。请检查入库交易、费率与官方工具配置。'
+    except OSError:
+        error = '本机求解器启动失败。'
+    finally:
+        with LOCAL_UNLOCK_LOCK:
+            LOCAL_UNLOCK_RUNNING.discard(lock_id)
+            if error:
+                LOCAL_UNLOCK_ERRORS[lock_id] = error
+
+
+def local_unlock_request(payload, pqsb):
+    if not isinstance(payload, dict):
+        raise ValueError('解锁参数无效。')
+    vault = payload.get('vault')
+    if not isinstance(vault, dict) or vault.get('lock') != 'p2wsh-pins' or vault.get('network') not in ('main', 'test'):
+        raise ValueError('请选择主网或 Testnet4 的 PQSB 金库。')
+    if vault.get('spent_by') or vault.get('spend_hex'):
+        raise ValueError('该金库已签过，请恢复同一笔交易。')
+    outpoint, recipient, funding = (payload.get(key) for key in ('outpoint', 'recipient', 'funding'))
+    amount, fee, low_fee = (payload.get(key) for key in ('amount', 'fee', 'lowFee'))
+    hrp = 'bc' if vault['network'] == 'main' else 'tb'
+    if (not isinstance(outpoint, str) or not re.fullmatch(r'[a-f0-9]{64}:[0-9]{1,6}', outpoint)
+        or not isinstance(recipient, str) or not re.fullmatch(rf'{hrp}1[qp][023456789acdefghjklmnpqrstuvwxyz]{{38,58}}', recipient)
+        or not isinstance(funding, str) or not re.fullmatch(r'(?:[0-9a-fA-F]{2})+', funding)
+        or type(amount) is not int or type(fee) is not int or amount > 2_100_000_000_000_000 or not 0 < fee <= amount - 546
+        or type(low_fee) is not bool):
+        raise ValueError('解锁参数无效，请核对收款地址、金额和入库交易。')
+    script = vault.get('script')
+    if not isinstance(script, str) or not re.fullmatch(r'(?:[a-f0-9]{2}){1,10000}', script):
+        raise ValueError('金库脚本无效。')
+    lock_id = hashlib.sha256(bytes.fromhex(script)).hexdigest()
+    path = local_unlock_path(lock_id)
+    previous = local_unlock_status(lock_id)
+    if previous['state'] in ('signed', 'working'):
+        return previous
+    if previous['state'] == 'failed' and path.exists() and json.loads(path.read_text()).get('spent_by'):
+        return previous
+    with LOCAL_UNLOCK_LOCK:
+        if lock_id in LOCAL_UNLOCK_RUNNING:
+            return {'state': 'working'}
+        if LOCAL_UNLOCK_RUNNING:
+            raise ValueError('本机正在求解另一笔金库，完成后再试。')
+        path.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        if not path.exists():
+            # Install a complete private file atomically, without replacing an existing vault.
+            with TemporaryDirectory(dir=path.parent) as directory:
+                draft = Path(directory) / 'lock.json'
+                with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as file:
+                    json.dump(vault, file)
+                    file.flush()
+                    os.fsync(file.fileno())
+                try:
+                    os.link(draft, path)
+                except FileExistsError:
+                    pass
+        existing = json.loads(path.read_text())
+        if existing.get('network') != vault['network'] or existing.get('script') != script:
+            raise ValueError('本机已有同一金库脚本的记录，请检查网络和备份。')
+        args = ['--outpoint', outpoint, '--amount', str(amount), '--to', recipient, '--fee', str(fee)]
+        if low_fee:
+            args.append('--low-fee')
+        worker = Thread(target=local_unlock_worker, args=(lock_id, path, args, funding, pqsb), daemon=True)
+        LOCAL_UNLOCK_ERRORS.pop(lock_id, None)
+        LOCAL_UNLOCK_RUNNING.add(lock_id)
+        worker.start()
+    return {'state': 'working'}
 
 
 class Workbench(SimpleHTTPRequestHandler):
@@ -235,18 +367,46 @@ class Workbench(SimpleHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('X-Content-Type-Options', 'nosniff')
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self):
+        if self.path != '/api/vault/unlock':
+            super().do_GET()
+            return
+        host = f'127.0.0.1:{self.server.server_port}'
+        available = self.server.server_address[0] == '127.0.0.1' and self.headers.get('Host') == host
+        self.reply(200, {'available': bool(available and local_unlock_app())})
+
     def do_POST(self):
         host = f'{self.server.server_address[0]}:{self.server.server_port}'
-        if self.path not in ('/api/inscribe', '/api/testnet4/vault'):
+        if self.path not in ('/api/inscribe', '/api/testnet4/vault', '/api/vault/unlock', '/api/vault/unlock/status'):
             self.reply(404, {'error': '接口不存在。'})
             return
         if self.headers.get('Host') != host or self.headers.get('Origin') != f'http://{host}':
             self.reply(403, {'error': '请从工作台所在的地址打开页面。'})
             return
         try:
+            if self.path.startswith('/api/vault/unlock'):
+                if self.server.server_address[0] != '127.0.0.1':
+                    self.reply(403, {'error': '本机解锁只在 127.0.0.1 开放。'})
+                    return
+                if self.headers.get_content_type() != 'application/json':
+                    raise ValueError('请从金库解锁页面提交。')
+                size = int(self.headers.get('Content-Length', 0))
+                if not 0 < size <= 1_000_000:
+                    raise ValueError('解锁参数大小无效。')
+                payload = json.loads(self.rfile.read(size))
+                if self.path.endswith('/status'):
+                    result = local_unlock_status(payload.get('lockId') if isinstance(payload, dict) else None)
+                else:
+                    pqsb = local_unlock_app()
+                    check(pqsb, '请先为本机工作台配置官方求解器与共识验证器。')
+                    result = local_unlock_request(payload, pqsb)
+                self.reply(200, result)
+                return
             if self.path == '/api/testnet4/vault':
                 if self.server.server_address[0] != '127.0.0.1':
                     self.reply(403, {'error': '请在本机工作台生成 Testnet4 密钥。'})

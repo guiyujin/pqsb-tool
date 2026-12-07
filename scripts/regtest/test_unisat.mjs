@@ -52,8 +52,8 @@ test('known Reveal skips broadcast; a successful Mempool submission skips UniSat
   let known = true
   let submissions = 0
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (url.endsWith('/status')) {
-      return known ? Response.json({ confirmed: false }) : new Response(null, { status: 404 })
+    if (url.endsWith('/hex')) {
+      return known ? new Response(signedReveal.hex) : new Response(null, { status: 404 })
     }
     submissions++
     assert.equal(options.method, 'POST')
@@ -71,7 +71,7 @@ test('known Reveal skips broadcast; a successful Mempool submission skips UniSat
 
 test('Mempool lookup and submission failures allow a successful UniSat Reveal fallback', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url) => new Response(
-    url.endsWith('/status') ? 'status unavailable' : 'Mempool POST rejected', { status: 503 },
+    url.endsWith('/hex') ? 'transaction unavailable' : 'Mempool POST rejected', { status: 503 },
   ))
   const wallet = { pushTx: t.mock.fn(async ({ rawtx }) => {
     assert.equal(rawtx, signedReveal.hex)
@@ -87,8 +87,8 @@ test('Mempool lookup and submission failures allow a successful UniSat Reveal fa
 test('a Reveal found after an ambiguous Mempool POST response is not sent again', async (t) => {
   let submitted = false
   t.mock.method(globalThis, 'fetch', async (url) => {
-    if (url.endsWith('/status')) {
-      return submitted ? Response.json({ confirmed: false }) : new Response(null, { status: 404 })
+    if (url.endsWith('/hex')) {
+      return submitted ? new Response(signedReveal.hex) : new Response(null, { status: 404 })
     }
     submitted = true
     throw new Error('connection reset after submission')

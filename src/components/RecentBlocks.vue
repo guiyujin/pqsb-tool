@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { explorerBase, fetchFundingTransaction } from '../mempool-api'
 import { olderBlockPage, readInscriptionPreview, recentBlocks } from '../recent-blocks'
 import type { FundingTransaction, InscriptionPreview, PqsbIndex, PqsbIndexEntry } from '../recent-blocks'
@@ -14,6 +14,8 @@ const error = ref('')
 const olderError = ref('')
 const selectedKey = ref('')
 const blockStrip = ref<HTMLElement | null>(null)
+const mayScrollLeft = ref(false)
+const mayScrollRight = ref(false)
 const previews = ref<Record<string, InscriptionPreview | null | 'unavailable'>>({})
 const controller = new AbortController()
 const updatedAt = computed(() => index.value
@@ -95,8 +97,35 @@ async function loadOlder() {
 
 function loadOnScroll() {
   const strip = blockStrip.value
+  syncScrollButtons()
   if (strip && !olderError.value && strip.scrollLeft > 0 &&
       strip.scrollWidth - strip.scrollLeft - strip.clientWidth < 120) void loadOlder()
+}
+
+function syncScrollButtons() {
+  const strip = blockStrip.value
+  mayScrollLeft.value = !!strip && strip.scrollLeft > 1
+  mayScrollRight.value = !!strip && strip.scrollWidth - strip.scrollLeft - strip.clientWidth > 1
+}
+
+watch(blockStrip, (strip, _, onCleanup) => {
+  if (!strip) return
+  const observer = new ResizeObserver(syncScrollButtons)
+  observer.observe(strip)
+  onCleanup(() => observer.disconnect())
+  syncScrollButtons()
+}, { flush: 'post' })
+
+watch(() => sections.value.length, syncScrollButtons, { flush: 'post' })
+
+async function moveBlocks(direction: -1 | 1) {
+  const strip = blockStrip.value
+  if (!strip) return
+  if (direction === 1 && !mayScrollRight.value) {
+    await loadOlder()
+    await nextTick()
+  }
+  strip.scrollBy({ left: direction * strip.clientWidth * 0.8, behavior: 'smooth' })
 }
 
 async function refresh() {
@@ -137,9 +166,17 @@ onBeforeUnmount(() => controller.abort())
           <span v-if="updatedAt"> · 更新于 {{ updatedAt }}</span>
         </p>
       </div>
-      <button class="btn-outline" type="button" :disabled="loading || loadingOlder" @click="refresh">
-        {{ loading ? '加载中…' : '刷新' }}
-      </button>
+      <div class="blocks-actions">
+        <template v-if="index">
+          <button class="btn-outline" type="button" aria-label="查看较新区块" title="查看较新区块"
+            :disabled="!mayScrollLeft" @click="moveBlocks(-1)">←</button>
+          <button class="btn-outline" type="button" aria-label="查看更早区块" title="查看更早区块"
+            :disabled="!mayScrollRight && (nextHeight === null || loading || loadingOlder)" @click="moveBlocks(1)">→</button>
+        </template>
+        <button class="btn-outline" type="button" :disabled="loading || loadingOlder" @click="refresh">
+          {{ loading ? '加载中…' : '刷新' }}
+        </button>
+      </div>
     </div>
 
     <p v-if="error" class="blocks-error" role="status">{{ error }}</p>
@@ -179,7 +216,7 @@ onBeforeUnmount(() => controller.abort())
             <span>{{ formatAmount.format(entry.value) }} sat</span>
             <span v-if="entry.level" class="entry-level">{{ entry.level }}-bit</span>
           </div>
-          <InscriptionPreviewView :preview="previews[entry.id]" />
+          <InscriptionPreviewView :preview="previews[entry.id]" inline-delegate />
           <div class="entry-links">
             <a :href="`${bitcoinExplorer}/tx/${entry.txid}`" target="_blank" rel="noopener noreferrer"
               :title="entry.txid">交易 {{ entry.txid.slice(0, 8) }}… ↗</a>
@@ -201,6 +238,7 @@ onBeforeUnmount(() => controller.abort())
 }
 
 .blocks-toolbar { justify-content: space-between; }
+.blocks-actions { display: flex; align-items: center; gap: 6px; }
 .blocks-toolbar h2 { margin: 0; font-size: 20px; }
 .blocks-source, .blocks-empty { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
 .blocks-source a, .block-title a, .entry-links a { color: var(--accent); }
@@ -209,7 +247,9 @@ onBeforeUnmount(() => controller.abort())
   position: relative;
   display: flex;
   gap: 10px;
+  min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   margin-top: 16px;
   padding: 3px 3px 10px;
   scrollbar-width: thin;

@@ -62,6 +62,7 @@ export function recentBlocks(index: PqsbIndex) {
 }
 
 export interface FundingTransaction {
+  txid?: string
   vin: { prevout?: { value: number; scriptpubkey_type: string }; witness?: string[] }[]
   vout: { value: number; scriptpubkey_address?: string }[]
 }
@@ -70,6 +71,7 @@ export type InscriptionPreview =
   | { kind: 'image'; src: string }
   | { kind: 'text'; text: string }
   | { kind: 'file'; mime: string }
+  | { kind: 'delegate'; delegateId: string; inscriptionId?: string }
 
 const utf8 = new TextDecoder()
 const previewImages = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
@@ -92,9 +94,10 @@ function tapScript(input: FundingTransaction['vin'][number]): ScriptType {
 function readEnvelope(script: ScriptType, start: number) {
   let mime = ''
   let pointer: bigint | undefined
+  let delegateId: string | undefined
   let cursor = start
   let inline = true
-  for (; cursor < script.length && script[cursor] !== 0; cursor += 2) {
+  for (; cursor < script.length && script[cursor] !== 0 && script[cursor] !== 'ENDIF'; cursor += 2) {
     const tag = script[cursor]
     const value = script[cursor + 1]
     if (!(value instanceof Uint8Array)) return
@@ -107,10 +110,16 @@ function readEnvelope(script: ScriptType, start: number) {
       }
       if (value.subarray(8).some((byte) => byte !== 0)) pointer = undefined
     }
-    if (number === 9 || number === 11) inline = false // Encoded or delegated content
+    if (number === 9) inline = false // Encoded content
+    if (number === 11 && !delegateId && value.length >= 32 && value.length <= 36) {
+      let index = 0
+      for (let i = 32; i < value.length; i++) index += value[i]! * 256 ** (i - 32)
+      delegateId = `${hex.encode(value.slice(0, 32).reverse())}i${index}`
+    }
     if (typeof number === 'number' && number % 2 === 0 && number !== 2) return
   }
-  if (script[cursor++] !== 0 || !mime) return
+  if (script[cursor] === 0) cursor++
+  else if (script[cursor] !== 'ENDIF') return
   const chunks: Uint8Array[] = []
   let size = 0
   for (; cursor < script.length && script[cursor] !== 'ENDIF'; cursor++) {
@@ -120,7 +129,7 @@ function readEnvelope(script: ScriptType, start: number) {
     size += chunk.length
   }
   if (script[cursor] !== 'ENDIF') return
-  return { mime, pointer, chunks, size, inline, end: cursor }
+  return { mime, pointer, chunks, size, inline, delegateId, end: cursor }
 }
 
 export function readInscriptionPreview(tx: FundingTransaction, output: number): InscriptionPreview | null {
@@ -129,6 +138,7 @@ export function readInscriptionPreview(tx: FundingTransaction, output: number): 
   const first = tx.vout.slice(0, output).reduce((sum, out) => sum + out.value, 0)
   const total = tx.vout.reduce((sum, out) => sum + out.value, 0)
   let offset = 0
+  let inscriptionIndex = 0
   for (const input of tx.vin) {
     if (!input.prevout) return null
     const script = tapScript(input)
@@ -136,12 +146,18 @@ export function readInscriptionPreview(tx: FundingTransaction, output: number): 
       const marker = script[i + 2]
       if (script[i] !== 0 || script[i + 1] !== 'IF' || !(marker instanceof Uint8Array) ||
           marker.length !== 3 || hex.encode(marker) !== '6f7264') continue
+      const index = inscriptionIndex++
       const inscription = readEnvelope(script, i + 3)
       if (!inscription) continue
       i = inscription.end
-      const { mime, pointer, chunks, size, inline } = inscription
+      const { mime, pointer, chunks, size, inline, delegateId } = inscription
       const sat = pointer !== undefined && pointer < total ? Number(pointer) : offset
       if (sat < first || sat >= first + target.value) continue
+      if (delegateId) {
+        const inscriptionId = tx.txid && /^[a-f0-9]{64}$/.test(tx.txid) ? `${tx.txid}i${index}` : undefined
+        return { kind: 'delegate', delegateId, inscriptionId }
+      }
+      if (!mime) continue
 
       const image = previewImages.has(mime)
       const text = mime.startsWith('text/') || mime === 'application/json'

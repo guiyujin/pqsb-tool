@@ -12,7 +12,6 @@ import {
 import type { RecommendedFees, TxStatus } from '../mempool-api'
 import {
   PQSB_LEVELS,
-  buildUnlockCliHint,
   estimatePqsbWithdrawal,
   generatePqsbVault,
   getPqsbLevelSpec,
@@ -46,7 +45,7 @@ interface OrderBackup {
 const ACTIVE_ORDER_KEY = 'pqsb.activeOrder.v1'
 const TXID_RE = /^[a-f0-9]{64}$/
 const POSTAGE_OPTIONS = [2500, 5000, 10_000, 25_000]
-const emit = defineEmits<{ 'connect-wallet': [] }>()
+const emit = defineEmits<{ 'connect-wallet': []; 'open-vaults': [] }>()
 
 const {
   selectedNetwork,
@@ -1186,18 +1185,7 @@ async function copyValue(key: string, value: string) {
                 保存最终完整回执 (.json)
               </button>
             </div>
-            <div class="cli-block">
-              <div class="cli-label">日后转出到普通钱包 / 上架市场时，使用官方 PQSB 工具本地解锁：</div>
-              <pre><code>{{
-                buildUnlockCliHint(
-                  `pqsb-lock-${activeOrder.order.vaultAddress.slice(0, 12)}.json`,
-                  `${revealTxid}:0`,
-                  activeOrder.order.postage,
-                  walletAddress || '<YOUR_BTC_ADDRESS>',
-                  2200,
-                )
-              }}</code></pre>
-            </div>
+            <button type="button" class="btn-outline" @click="emit('open-vaults')">前往金库解锁 ↗</button>
             <button type="button" class="btn-primary lg reset-cta" :disabled="!!busyLabel" @click="resetOrder(true)">
               ↺ 回到第一步，开始新的铭刻
             </button>

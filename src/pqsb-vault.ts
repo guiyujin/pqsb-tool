@@ -141,12 +141,23 @@ export function getPqsbLevelSpec(value: number | ''): LevelSpec | undefined {
 
 export const withdrawalReserve = 546
 
+const levelScriptBytesCache = new Map<PqsbLevel, number>()
+
 export function pqsbSpendVsize(layout: LevelSpec | P2wshVaultJson): number {
   const { limits, pins } = layout
   const commitments = 'script' in layout ? layout.scalars.length : layout.commitments
-  const scriptBytes = 'script' in layout
-    ? layout.script.length / 2
-    : buildP2wshPinsScript(Array<Uint8Array>(commitments).fill(new Uint8Array(20)), new Uint8Array(33), limits, pins).length
+  let scriptBytes: number
+  if ('script' in layout) {
+    scriptBytes = layout.script.length / 2
+  } else {
+    const cached = levelScriptBytesCache.get(layout.level)
+    if (cached !== undefined) {
+      scriptBytes = cached
+    } else {
+      scriptBytes = buildP2wshPinsScript(Array<Uint8Array>(commitments).fill(new Uint8Array(20)), new Uint8Array(33), limits, pins).length
+      levelScriptBytesCache.set(layout.level, scriptBytes)
+    }
+  }
 
   // Match upstream's maximum witness for one PQSB input and one 34-byte P2TR output.
   const compactSize = (n: number) => n < 253 ? 1 : 3
@@ -563,9 +574,6 @@ export function verifyVaultJson(raw: string | P2wshVaultJson, expectedNetwork?: 
     throw new Error('金库私钥推导出的脚本与文件中的 script 不匹配。')
   }
   const address = addressForScript(script, obj.network)
-  // Sanity-check address roundtrip
-  const decoded = Address(btcNetworkFor(obj.network)).decode(address)
-  if (decoded.type !== 'wsh') throw new Error('导出的地址不是有效的 P2WSH 地址。')
 
   const vault: P2wshVaultJson = {
     lock: 'p2wsh-pins',
@@ -588,14 +596,4 @@ export function verifyVaultJson(raw: string | P2wshVaultJson, expectedNetwork?: 
     level: matchLevel(obj.limits, obj.scalars.length, obj.pins!),
     spentBy: vault.spent_by,
   }
-}
-
-export function buildUnlockCliHint(
-  vaultFilename: string,
-  outpoint: string,
-  amountSats: number,
-  destinationAddress: string,
-  feeSats = 2200,
-): string {
-  return `python3 -m qsb2 p2wsh spend ${vaultFilename} --outpoint ${outpoint} --amount ${amountSats} --to ${destinationAddress} --fee ${feeSats}`
 }

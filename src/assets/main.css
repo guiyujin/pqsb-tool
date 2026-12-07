@@ -1304,9 +1304,191 @@ h4 {
 }
 
 /* Vault Manager & Regtest */
+.vault-workspace {
+  display: grid;
+  grid-template-columns: minmax(290px, 0.95fr) minmax(0, 1.55fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.vault-sidebar, .vault-detail-col {
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+}
+
 .vault-list {
   display: grid;
   gap: 10px;
+  max-height: 620px;
+  overflow-y: auto;
+}
+
+.vault-card-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.vault-card-item:hover {
+  border-color: var(--border-strong);
+}
+
+.vault-card-item.active {
+  border-color: var(--accent);
+  background: rgba(135, 102, 236, 0.08);
+}
+
+.vault-card-body {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+
+.vault-addr-short {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.vault-badges-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.crypto-toggle {
+  margin-top: 12px;
+}
+
+.crypto-details {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.utxo-preview-grid {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.utxo-meta-col {
+  flex: 1;
+  min-width: 220px;
+  display: grid;
+  gap: 8px;
+}
+
+.utxo-amount {
+  font: 700 16px var(--mono);
+  color: var(--text);
+}
+
+.utxo-outpoint {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.unlock-panel {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.unlock-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.unlock-head h4 {
+  margin-top: 4px;
+}
+
+.unlock-steps-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 11px var(--mono);
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 10px;
+}
+
+.unlock-steps-pill span.active {
+  color: var(--accent);
+}
+
+.unlock-steps-pill span.done {
+  color: var(--signal);
+}
+
+.unlock-form-stack {
+  display: grid;
+  gap: 14px;
+}
+
+.unlock-field {
+  display: grid;
+  gap: 7px;
+}
+
+.unlock-field label {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.unlock-field > input {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.unlock-field > input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.unlock-fee-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.unlock-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.choice-pill.sm {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.btn-primary.sm {
+  padding: 9px 14px;
+  font-size: 13px;
 }
 
 .vault-row {
@@ -1665,7 +1847,7 @@ h4 {
 }
 
 @media (max-width: 920px) {
-  .studio-grid, .regtest-grid {
+  .studio-grid, .regtest-grid, .vault-workspace {
     grid-template-columns: 1fr;
   }
   .studio-aside, .card-panel.sticky {

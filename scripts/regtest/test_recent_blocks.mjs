@@ -7,6 +7,7 @@ import { olderBlockPage, recentBlocks, readInscriptionPreview, readVaultPreview 
 const encode = (text) => new TextEncoder().encode(text)
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])
 const hash = 'ab'.repeat(32)
+const delegateTxid = 'c91e9a78474f822ac4f8950b9d14c452dad672a2b20e9f175e64bc0d51e6cb9c'
 
 function envelope(mime, content, pointer = []) {
   return [0, 'IF', encode('ord'), 1, encode(mime), ...pointer, 0, content, 'ENDIF']
@@ -35,6 +36,30 @@ test('a plain transfer has no preview, and HTML is displayed as text', () => {
   assert.equal(readInscriptionPreview(reveal(envelope('image/png', png)), 1), null)
   assert.deepEqual(readInscriptionPreview(reveal(envelope('text/html', encode('<script>hello</script>'))), 0), {
     kind: 'text', text: '<script>hello</script>',
+  })
+})
+
+test('delegate-only envelopes use the pointer and retain their own inscription ID', () => {
+  const delegate = hex.decode(delegateTxid).reverse()
+  const tx = reveal([
+    ...envelope('text/plain', encode('first output')),
+    0, 'IF', encode('ord'), Uint8Array.of(2), Uint8Array.of(0x80, 0x0c),
+    Uint8Array.of(11), Uint8Array.of(...delegate, 0x02, 0x01), 'ENDIF',
+  ])
+  tx.txid = hash
+  assert.deepEqual(readInscriptionPreview(tx, 0), { kind: 'text', text: 'first output' })
+  assert.deepEqual(readInscriptionPreview(tx, 1), {
+    kind: 'delegate', delegateId: `${delegateTxid}i258`, inscriptionId: `${hash}i1`,
+  })
+})
+
+test('a delegate wins over an empty local body without MIME, as in block 979136', () => {
+  const tx = reveal([0, 'IF', encode('ord'), 2, Uint8Array.of(0x80, 0x0c),
+    11, hex.decode(delegateTxid).reverse(), 0, 'ENDIF'])
+  tx.txid = hash
+  assert.equal(readInscriptionPreview(tx, 0), null)
+  assert.deepEqual(readInscriptionPreview(tx, 1), {
+    kind: 'delegate', delegateId: `${delegateTxid}i0`, inscriptionId: `${hash}i0`,
   })
 })
 
