@@ -946,7 +946,7 @@ async function copyValue(key: string, value: string) {
             </div>
           </div>
           <p v-if="withdrawal" class="field-hint">
-            这笔 BTC 仍归你所有：未来将铭文从金库转回普通钱包时，直接从中扣除约 {{ withdrawalVsize?.toLocaleString('en-US') }} vB 的解锁矿工费（按当前 {{ displayedFeeRate }} sat/vB 估算），余下部分（至少 {{ withdrawalReserve }} sat）随铭文退回给你。
+            <strong class="withdrawal-ownership">这笔 BTC 仍归你所有</strong>：未来将铭文从金库转回普通钱包时，直接从中扣除约 {{ withdrawalVsize?.toLocaleString('en-US') }} vB 的解锁矿工费（按当前 {{ displayedFeeRate }} sat/vB 估算），余下部分（至少 {{ withdrawalReserve }} sat）随铭文退回给你。
           </p>
         </div>
       </section>
@@ -1286,16 +1286,6 @@ async function copyValue(key: string, value: string) {
           ↺ 回到第一步重新开始
         </button>
       </div>
-
-      <a
-        class="promo-pill"
-        href="https://codecat.fun/register?aff=PQSBTOOL"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        <strong>想使用 AI 自己实现试试？</strong>
-        <span class="promo-arrow" aria-hidden="true">↗</span>
-      </a>
     </aside>
   </div>
 </template>

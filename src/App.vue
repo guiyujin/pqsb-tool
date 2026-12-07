@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import DisclaimerModal from './components/DisclaimerModal.vue'
+import RecentBlocks from './components/RecentBlocks.vue'
 import UniSatConnect from './components/UniSatConnect.vue'
 import UniSatInscribe from './components/UniSatInscribe.vue'
 import VaultManager from './components/VaultManager.vue'
 
-type Tab = 'inscribe' | 'vaults'
+type Tab = 'inscribe' | 'vaults' | 'blocks'
 
 const activeTab = ref<Tab>('inscribe')
 const disclaimerRef = ref<InstanceType<typeof DisclaimerModal> | null>(null)
@@ -24,14 +25,24 @@ const walletConnectRef = ref<InstanceType<typeof UniSatConnect> | null>(null)
               <div class="brand-sub">PQSB SegWit v0 · Bitcoin Mainnet</div>
             </div>
           </div>
-          <nav class="nav-tabs" aria-label="功能导航">
-            <button type="button" :class="{ active: activeTab === 'inscribe' }" @click="activeTab = 'inscribe'">
-              量子铭刻
-            </button>
-            <button type="button" :class="{ active: activeTab === 'vaults' }" @click="activeTab = 'vaults'">
-              金库管理 / 解锁
-            </button>
-          </nav>
+          <div class="topbar-actions">
+            <nav class="nav-tabs" aria-label="功能导航">
+              <button type="button" :class="{ active: activeTab === 'inscribe' }" @click="activeTab = 'inscribe'">
+                量子铭刻
+              </button>
+              <button type="button" :class="{ active: activeTab === 'vaults' }" @click="activeTab = 'vaults'">
+                金库管理 / 解锁
+              </button>
+              <button type="button" :class="{ active: activeTab === 'blocks' }" @click="activeTab = 'blocks'">
+                最近区块
+              </button>
+            </nav>
+            <a class="promo-pill" href="https://codecat.fun/register?aff=PQSBTOOL"
+              target="_blank" rel="noopener noreferrer">
+              <strong>想使用 AI 自己实现试试？</strong>
+              <span class="promo-arrow" aria-hidden="true">↗</span>
+            </a>
+          </div>
         </div>
 
         <UniSatConnect ref="walletConnectRef" />
@@ -49,6 +60,7 @@ const walletConnectRef = ref<InstanceType<typeof UniSatConnect> | null>(null)
 
       <UniSatInscribe v-show="activeTab === 'inscribe'" @connect-wallet="walletConnectRef?.openChooser()" />
       <VaultManager v-if="activeTab === 'vaults'" />
+      <RecentBlocks v-if="activeTab === 'blocks'" />
 
       <footer class="footer">
         <div class="footer-links">

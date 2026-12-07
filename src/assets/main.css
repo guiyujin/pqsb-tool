@@ -128,11 +128,19 @@ code, pre, .mono {
 
 .nav-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 9px;
   padding: 3px;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
 .nav-tabs button {
@@ -894,6 +902,11 @@ h4 {
   color: var(--warn);
 }
 
+.withdrawal-ownership {
+  color: var(--text);
+  font-weight: 750;
+}
+
 /* Buttons */
 .btn-primary {
   width: 100%;
@@ -1620,12 +1633,12 @@ h4 {
 }
 
 .promo-pill {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
-  border-radius: 12px;
+  white-space: nowrap;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 7px;
   background: linear-gradient(135deg, var(--accent-dim), var(--surface-2));
   border: 1px solid var(--accent-border);
   box-shadow: 0 0 20px color-mix(in srgb, var(--primary) 18%, transparent);
@@ -1641,13 +1654,12 @@ h4 {
 }
 
 .promo-pill strong {
-  display: block;
-  font-size: 13.5px;
+  font-size: 12px;
   font-weight: 650;
 }
 
 .promo-arrow {
-  font: 700 16px var(--mono);
+  font: 700 12px var(--mono);
   color: var(--signal);
   flex: none;
 }

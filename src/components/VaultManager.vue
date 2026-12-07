@@ -1,30 +1,69 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { explorerBase, fetchAddressUtxos } from '../mempool-api'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { explorerBase, fetchAddressTransactions, fetchAddressUtxos, fetchFundingTransaction } from '../mempool-api'
 import type { AddressUtxo } from '../mempool-api'
 import { buildUnlockCliHint, verifyVaultJson } from '../pqsb-vault'
 import type { VaultSummary } from '../pqsb-vault'
+import { readInscriptionPreview, readVaultPreview } from '../recent-blocks'
+import type { FundingTransaction, InscriptionPreview } from '../recent-blocks'
 import { loadStoredVaults, removeStoredVault, saveStoredVault } from '../vault-storage'
 import type { StoredVaultEntry } from '../vault-storage'
 import { useWalletStore } from '../wallet-store'
+import InscriptionPreviewView from './InscriptionPreview.vue'
 
 const { address: walletAddress } = useWalletStore()
 
 const vaults = ref<StoredVaultEntry[]>([])
+const vaultPreviews = ref<Record<string, InscriptionPreview | null | 'unavailable'>>({})
 const inspected = ref<VaultSummary>()
 const inspectLabel = ref('')
 const utxos = ref<AddressUtxo[]>([])
+const previews = ref<Record<string, InscriptionPreview | null | 'unavailable'>>({})
 const loadingUtxo = ref(false)
 const utxoError = ref('')
 const importError = ref('')
 const targetDest = ref('')
 const spendFee = ref(2200)
 const copiedCmd = ref(false)
+let utxoQuery: AbortController | undefined
 
 onMounted(() => {
   vaults.value = loadStoredVaults()
   if (walletAddress.value) targetDest.value = walletAddress.value
 })
+onBeforeUnmount(() => utxoQuery?.abort())
+
+watch(vaults, async (entries, _, onCleanup) => {
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  const pending = entries.filter(({ address, network }) => network !== 'regtest' && vaultPreviews.value[address] === undefined)
+  for (let i = 0; i < pending.length && !request.signal.aborted; i += 4) {
+    await Promise.all(pending.slice(i, i + 4).map(async ({ address, network, revealTxid }) => {
+      if (network === 'regtest') return
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)])
+      try {
+        let preview = null
+        if (revealTxid && /^[a-f0-9]{64}$/.test(revealTxid)) {
+          const reveal = await fetchFundingTransaction(network, revealTxid, signal)
+          preview = readVaultPreview([reveal], address)
+        }
+        if (!preview) {
+          preview = readVaultPreview(await fetchAddressTransactions(network, address, signal), address)
+        }
+        if (!request.signal.aborted) vaultPreviews.value[address] = preview
+      } catch {
+        if (!request.signal.aborted) vaultPreviews.value[address] = 'unavailable'
+      }
+    }))
+  }
+})
+
+function clearUtxos() {
+  utxoQuery?.abort()
+  loadingUtxo.value = false
+  utxos.value = []
+  previews.value = {}
+}
 
 function refreshList() {
   vaults.value = loadStoredVaults()
@@ -42,7 +81,7 @@ function downloadVault(entry: Pick<StoredVaultEntry, 'address' | 'vault'>) {
 async function inspectEntry(entry: StoredVaultEntry) {
   importError.value = ''
   utxoError.value = ''
-  utxos.value = []
+  clearUtxos()
   try {
     inspected.value = verifyVaultJson(entry.vault)
     inspectLabel.value = entry.label || `pqsb-lock-${entry.address.slice(0, 10)}.json`
@@ -56,14 +95,39 @@ async function inspectEntry(entry: StoredVaultEntry) {
 }
 
 async function queryUtxos(network: 'main' | 'test', addr: string) {
+  clearUtxos()
+  const request = new AbortController()
+  utxoQuery = request
   loadingUtxo.value = true
   utxoError.value = ''
+  let outputs: AddressUtxo[]
   try {
-    utxos.value = await fetchAddressUtxos(network, addr)
+    outputs = await fetchAddressUtxos(network, addr, AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]))
+    if (request.signal.aborted) return
+    utxos.value = outputs
   } catch (cause) {
-    utxoError.value = cause instanceof Error ? cause.message : '查询链上 UTXO 失败。'
+    if (!request.signal.aborted) utxoError.value = cause instanceof Error ? cause.message : '查询链上 UTXO 失败。'
+    return
   } finally {
-    loadingUtxo.value = false
+    if (!request.signal.aborted) loadingUtxo.value = false
+  }
+
+  const transactions = new Map<string, Promise<FundingTransaction>>()
+  for (let i = 0; i < outputs.length && !request.signal.aborted; i += 4) {
+    await Promise.all(outputs.slice(i, i + 4).map(async (utxo) => {
+      const outpoint = `${utxo.txid}:${utxo.vout}`
+      try {
+        let transaction = transactions.get(utxo.txid)
+        if (!transaction) {
+          transaction = fetchFundingTransaction(network, utxo.txid, AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]))
+          transactions.set(utxo.txid, transaction)
+        }
+        const preview = readInscriptionPreview(await transaction, utxo.vout)
+        if (!request.signal.aborted) previews.value[outpoint] = preview
+      } catch {
+        if (!request.signal.aborted) previews.value[outpoint] = 'unavailable'
+      }
+    }))
   }
 }
 
@@ -74,7 +138,7 @@ async function onImportFile(event: Event) {
   if (!file) return
   importError.value = ''
   utxoError.value = ''
-  utxos.value = []
+  clearUtxos()
   try {
     if (file.size > 500_000) throw new Error('金库文件过大。')
     const raw = await file.text()
@@ -103,7 +167,7 @@ function deleteEntry(addr: string) {
   vaults.value = removeStoredVault(addr)
   if (inspected.value?.address === addr) {
     inspected.value = undefined
-    utxos.value = []
+    clearUtxos()
   }
 }
 
@@ -159,6 +223,8 @@ async function copyText(text: string) {
               <span>创建于 {{ new Date(entry.createdAt).toLocaleString('zh-CN') }}</span>
               <span v-if="entry.inscriptionId" class="mono">铭文 {{ entry.inscriptionId }}</span>
             </div>
+            <InscriptionPreviewView v-if="entry.network !== 'regtest'" :preview="vaultPreviews[entry.address]"
+              empty-label="暂无铭文预览" />
           </div>
           <div class="vault-row-actions">
             <button type="button" class="btn-ghost" @click="inspectEntry(entry)">查询 UTXO</button>
@@ -240,6 +306,7 @@ async function copyText(text: string) {
                 Mempool ↗
               </a>
             </div>
+            <InscriptionPreviewView :preview="previews[`${u.txid}:${u.vout}`]" />
             <div class="cli-block">
               <div class="cli-label">使用官方 EspressoSystems/PQSB CLI 本地解锁命令：</div>
               <pre><code>{{ cliCommandFor(u) }}</code></pre>

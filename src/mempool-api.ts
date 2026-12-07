@@ -1,4 +1,5 @@
 import type { BitcoinWalletProvider } from './unisat-wallet'
+import type { FundingTransaction } from './recent-blocks'
 
 export type ExplorerNetwork = 'main' | 'test'
 
@@ -81,8 +82,20 @@ export async function broadcastTxHex(
   }
 }
 
-export async function fetchAddressUtxos(network: ExplorerNetwork, address: string): Promise<AddressUtxo[]> {
-  const res = await fetch(`${explorerBase(network)}/api/address/${address}/utxo`, { cache: 'no-store' })
+export async function fetchAddressUtxos(network: ExplorerNetwork, address: string, signal?: AbortSignal): Promise<AddressUtxo[]> {
+  const res = await fetch(`${explorerBase(network)}/api/address/${address}/utxo`, { cache: 'no-store', signal })
   if (!res.ok) throw new Error('查询金库地址 UTXO 失败。')
   return (await res.json()) as AddressUtxo[]
+}
+
+export async function fetchFundingTransaction(network: ExplorerNetwork, txid: string, signal: AbortSignal) {
+  const res = await fetch(`${explorerBase(network)}/api/tx/${txid}`, { signal })
+  if (!res.ok) throw new Error('无法读取入库交易。')
+  return (await res.json()) as FundingTransaction
+}
+
+export async function fetchAddressTransactions(network: ExplorerNetwork, address: string, signal: AbortSignal) {
+  const res = await fetch(`${explorerBase(network)}/api/address/${encodeURIComponent(address)}/txs`, { signal })
+  if (!res.ok) throw new Error('无法读取金库交易记录。')
+  return (await res.json()) as FundingTransaction[]
 }
