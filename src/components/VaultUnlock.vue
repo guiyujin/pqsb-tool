@@ -207,8 +207,12 @@ function runBrowserSolver({ vault, plan, funding }: BrowserSolverRequest) {
     }
     worker.onerror = () => { close(); reject(new Error('浏览器求解组件启动失败。')) }
     try {
-      // Copy reactive arrays too; structured cloning rejects nested Vue proxies.
-      worker.postMessage({ vault: { ...vault, limits: [...vault.limits], scalars: [...vault.scalars] }, plan: { ...plan }, funding })
+      // Worker messages need plain values, including fields nested in Vue proxies.
+      worker.postMessage({
+        vault: { ...vault, limits: [...vault.limits], scalars: [...vault.scalars] },
+        plan: { ...plan, tagPolicy: plan.tagPolicy && { ...plan.tagPolicy } },
+        funding,
+      })
     } catch (error) { close(); reject(error) }
   })
 }
@@ -372,7 +376,7 @@ function applyFeeMultiplier(mult: number) {
     <template v-if="!prepared">
       <template v-if="hasSpentMarkerWithoutHex">
         <p class="alert warn" style="margin: 0 0 12px;">
-          该 <code>lock.json</code> 已记录签出交易 <code>{{ summary.spentBy }}</code>。请导入原签名的 <code>.spend.hex</code> 或更新后的 <code>lock.json</code> 恢复交易。同一金库只签一次。
+          该金库已签出（<code>{{ summary.spentBy }}</code>），请导入原 <code>.spend.hex</code> 或已签名的 <code>lock.json</code> 恢复交易。
         </p>
         <label class="btn-outline accent upload-btn">
           {{ busy ? '正在校验入库与签名交易…' : '导入已签名文件 (.spend.hex / lock.json)' }}
@@ -407,7 +411,7 @@ function applyFeeMultiplier(mult: number) {
 
           <div class="unlock-field">
             <div class="unlock-label-row">
-              <label for="unlock-fee">解锁矿工费（输入聪数，自动换算费率）</label>
+              <label for="unlock-fee">解锁矿工费（sat）</label>
               <span class="muted-inline mono">约 {{ digits(activeVsize) }} vB</span>
             </div>
             <div class="unlock-fee-bar">
@@ -492,10 +496,10 @@ function applyFeeMultiplier(mult: number) {
           矿工费最低需 ≥ 0.1 sat/vB（本交易至少 {{ digits(minLowFee) }} sat）。
         </p>
         <p v-else-if="!hasSigned && feeBelowOneSatPerVb" class="alert warn" style="margin: 12px 0 0;">
-          当前费率低于 1 sat/vB，部分节点可能拒绝这笔交易。PQSB 金库仅签一次，请在求解前确认费率。
+          费率低于 1 sat/vB 时部分节点可能不予中继；由于 PQSB 仅能签名一次，求解前请确认费率。
         </p>
         <p v-else class="field-hint">
-          手续费从金库余额末尾扣除；如该 UTXO 曾从别处合入，请先核对铭文偏移位置。
+          矿工费从当前 UTXO 末尾扣除；若铭文并非位于 sat 0，请先核对偏移位置。
         </p>
 
         <div class="vault-row-actions" style="margin-top: 14px;">
@@ -523,12 +527,12 @@ function applyFeeMultiplier(mult: number) {
           </div>
         </template>
         <template v-else-if="!signerHint">
-          <p class="muted-desc">请保持此页面打开。签名在浏览器内完成；核对交易后再手动广播。同一金库只签一次，签名后请保存更新的 <code>lock.json</code>。</p>
+          <p class="muted-desc">签名在浏览器本地计算，请保持页面打开；完成后先核对金额再手动广播，并保存更新后的 <code>lock.json</code>。</p>
           <div v-if="solving" class="solve-status">
             <div role="status">
               <strong>浏览器正在求解…</strong>
               <p class="field-hint">
-                {{ browserProgress ? `算力 ${formatHashRate(browserProgress.rate)} · 预计剩余约 ${estimateWait(browserProgress.rate, summary.level)} · 已尝试 ${digits(browserProgress.attempts)} 次` : '正在启动 WebGPU…' }}
+                {{ browserProgress ? `算力 ${formatHashRate(browserProgress.rate)} · 预计剩余约 ${estimateWait(browserProgress.rate, summary.level, summary.vault.lock)} · 已尝试 ${digits(browserProgress.attempts)} 次` : '正在启动 WebGPU…' }}
               </p>
             </div>
             <button type="button" class="btn-outline" @click="cancelBrowserSolve">停止求解</button>

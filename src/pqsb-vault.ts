@@ -3,13 +3,14 @@ import { Address, NETWORK, TEST_NETWORK, p2wsh } from '@scure/btc-signer'
 import { hash160, pubECDSA, sha256 } from '@scure/btc-signer/utils.js'
 
 export type PqsbNetwork = 'main' | 'test' | 'regtest'
-export type PqsbLevel = 64 | 72 | 80 | 87 | 88 | 95
+export type PqsbPinsLevel = 64 | 72 | 80 | 87 | 88 | 95
+export type PqsbLevel = PqsbPinsLevel | 77 | 79 | 85 | 93
+export type P2wshLockType = 'p2wsh-pins' | 'p2wsh-tags'
 
-export interface LevelSpec {
+interface LevelEstimate {
   level: PqsbLevel
   limits: readonly number[]
   commitments: number
-  pins: number
   forgeryBits: string
   signerTries: string
   rtx5090Estimate: string
@@ -17,11 +18,24 @@ export interface LevelSpec {
   note: string
 }
 
-export interface P2wshVaultJson {
-  lock: 'p2wsh-pins'
+interface PinsLayout {
+  pins: number
+}
+
+interface TagsLayout {
+  lock: 'p2wsh-tags'
+  schedule: string
+  joins: string
+  cap: number
+}
+
+export type PinsLevelSpec = LevelEstimate & PinsLayout & { level: PqsbPinsLevel }
+export type TagsLevelSpec = LevelEstimate & TagsLayout & { signerLog2Tries: number }
+export type LevelSpec = PinsLevelSpec | TagsLevelSpec
+
+interface VaultJson {
   network: PqsbNetwork
   limits: number[]
-  pins: number
   scalars: string[]
   key: string
   script: string
@@ -29,8 +43,12 @@ export interface P2wshVaultJson {
   spend_hex?: string
 }
 
-export interface VaultSummary {
-  vault: P2wshVaultJson
+export type P2wshPinsVaultJson = VaultJson & PinsLayout & { lock: 'p2wsh-pins' }
+export type P2wshTagsVaultJson = VaultJson & TagsLayout
+export type P2wshVaultJson = P2wshPinsVaultJson | P2wshTagsVaultJson
+
+export interface VaultSummary<V extends VaultJson = P2wshVaultJson> {
+  vault: V
   address: string
   scriptHash: string
   scriptBytes: number
@@ -48,12 +66,16 @@ const OP_PUSHDATA2 = 0x4d
 const OP_1 = 0x51
 const OP_DROP = 0x75
 const OP_2DROP = 0x6d
+const OP_2DUP = 0x6e
+const OP_3DUP = 0x6f
 const OP_OVER = 0x78
 const OP_PICK = 0x79
 const OP_ROLL = 0x7a
 const OP_SIZE = 0x82
 const OP_EQUALVERIFY = 0x88
+const OP_ABS = 0x90
 const OP_ADD = 0x93
+const OP_SUB = 0x94
 const OP_RIPEMD160 = 0xa6
 const OP_HASH160 = 0xa9
 const OP_CODESEPARATOR = 0xab
@@ -66,7 +88,7 @@ const MAX_OPS = 201
 const MAX_SCRIPT = 10_000
 const MAX_PUSH = 520
 
-export const PQSB_LEVELS: Record<PqsbLevel, LevelSpec> = {
+export const PQSB_LEVELS: Record<PqsbPinsLevel, PinsLevelSpec> = {
   64: {
     level: 64,
     limits: [58, 59, 59, 59, 59, 59, 59, 59, 59],
@@ -135,36 +157,72 @@ export const PQSB_LEVELS: Record<PqsbLevel, LevelSpec> = {
   },
 }
 
-export function getPqsbLevelSpec(value: number | ''): LevelSpec | undefined {
-  return Object.hasOwn(PQSB_LEVELS, value) ? PQSB_LEVELS[value as PqsbLevel] : undefined
+// EspressoSystems/PQSB 3580b122, p2wsh_tags.LEVELS and implementation-app/README.md.
+function tagsLevel(level: PqsbLevel, first: number, schedule: string, joins: string, commitments: number, cap: number,
+  log2Tries: number, rtx5090Estimate: string, m3GpuEstimate: string): TagsLevelSpec {
+  return {
+    level, lock: 'p2wsh-tags', limits: [first, ...Array<number>(schedule.length - joins.length - 1).fill(59)],
+    schedule, joins, commitments, cap, forgeryBits: `${level}-bit`, signerTries: `2^${log2Tries}`, signerLog2Tries: log2Tries,
+    rtx5090Estimate, m3GpuEstimate,
+    note: level === 64 ? '仅适合测试网快速验证' : level === 80 ? '上游默认档位' : 'Tags 档位',
+  }
+}
+
+export const PQSB_TAGS_LEVELS: Record<PqsbLevel, TagsLevelSpec> = {
+  64: tagsLevel(64, 58, 'AllBlCllllf', '422', 113, 1, 11.46, '< 1 s', '< 1 s'),
+  72: tagsLevel(72, 57, 'AllBlCllllf', '422', 113, 1, 19.46, '< 1 s', '< 1 s'),
+  77: tagsLevel(77, 57, 'AllBlClllllf', '424', 82, 4, 24.90, '< 1 s', '< 1 s'),
+  79: tagsLevel(79, 56, 'AlBllCllllf', '224', 113, 2, 26.99, '< 1 s', '~ 2 s'),
+  80: tagsLevel(80, 56, 'AllBlCllllf', '422', 113, 1, 27.46, '< 1 s', '~ 3 s'),
+  85: tagsLevel(85, 56, 'AllBlClllllf', '424', 82, 4, 32.90, '~ 1 s', '~ 2 min'),
+  87: tagsLevel(87, 55, 'AlBllCllllf', '224', 113, 2, 34.99, '~ 6 s', '~ 10 min'),
+  88: tagsLevel(88, 55, 'AllBlCllllf', '422', 113, 1, 35.46, '~ 9 s', '~ 14 min'),
+  93: tagsLevel(93, 55, 'AllBlClllllf', '424', 82, 4, 40.90, '~ 6 min', '~ 10 h'),
+  95: tagsLevel(95, 54, 'AlBllCllllf', '224', 113, 2, 42.99, '~ 27 min', '~ 43 h'),
+}
+
+export function getPqsbLevelSpec(value: number | '', lock: P2wshLockType = 'p2wsh-pins'): LevelSpec | undefined {
+  if (lock === 'p2wsh-tags') return Object.hasOwn(PQSB_TAGS_LEVELS, value) ? PQSB_TAGS_LEVELS[value as PqsbLevel] : undefined
+  return Object.hasOwn(PQSB_LEVELS, value) ? PQSB_LEVELS[value as PqsbPinsLevel] : undefined
 }
 
 export const withdrawalReserve = 546
 
-const levelScriptBytesCache = new Map<PqsbLevel, number>()
+const levelScriptBytesCache = new WeakMap<LevelSpec, number>()
+
+export function pqsbWitnessItems(layout: LevelSpec | P2wshVaultJson): number {
+  return 2 + layout.limits.length * 5 + ('joins' in layout ? layout.joins.length : layout.pins)
+}
 
 export function pqsbSpendVsize(layout: LevelSpec | P2wshVaultJson): number {
-  const { limits, pins } = layout
+  const { limits } = layout
   const commitments = 'script' in layout ? layout.scalars.length : layout.commitments
+  const tags = 'joins' in layout ? layout.joins.length : layout.pins
   let scriptBytes: number
   if ('script' in layout) {
     scriptBytes = layout.script.length / 2
   } else {
-    const cached = levelScriptBytesCache.get(layout.level)
+    const cached = levelScriptBytesCache.get(layout)
     if (cached !== undefined) {
       scriptBytes = cached
     } else {
-      scriptBytes = buildP2wshPinsScript(Array<Uint8Array>(commitments).fill(new Uint8Array(20)), new Uint8Array(33), limits, pins).length
-      levelScriptBytesCache.set(layout.level, scriptBytes)
+      const coms = Array<Uint8Array>(commitments).fill(new Uint8Array(20))
+      const pub = new Uint8Array(33)
+      scriptBytes = ('joins' in layout
+        ? buildP2wshTagsScript(coms, pub, limits, layout.schedule, layout.joins)
+        : buildP2wshPinsScript(coms, pub, limits, layout.pins)).length
+      levelScriptBytesCache.set(layout, scriptBytes)
     }
   }
 
   // Match upstream's maximum witness for one PQSB input and one 34-byte P2TR output.
   const compactSize = (n: number) => n < 253 ? 1 : 3
-  const indexBytes = commitments > 128 ? 2 : 1
-  const itemCount = 2 + limits.length * 5 + pins
+  const indexBytes = 'joins' in layout
+    ? encodeScriptNum(commitments - 1 + Math.max(...tagSchedule(layout.schedule, layout.joins).events.map((event) => event.above))).length
+    : commitments > 128 ? 2 : 1
+  const itemCount = pqsbWitnessItems(layout)
   const positions = limits.reduce((size, limit) => size + limit + 33 + 60 + 33 + indexBytes + 5, 0)
-  const witness = 2 + compactSize(itemCount) + 74 + positions + pins * 33 + compactSize(scriptBytes) + scriptBytes
+  const witness = 2 + compactSize(itemCount) + 74 + positions + tags * 33 + compactSize(scriptBytes) + scriptBytes
   return Math.ceil((94 * 4 + witness) / 4)
 }
 
@@ -360,6 +418,107 @@ export function countScriptOps(script: Uint8Array): number {
   return n
 }
 
+const TAG_GROUPS = 'ABCD'
+const TAG_JOINS: Record<string, readonly number[]> = {
+  '2': [OP_2DUP, OP_SUB, OP_ABS],
+  '3': [OP_3DUP, OP_SUB, OP_ADD],
+  '4': [OP_3DUP, OP_SUB, OP_SUB],
+}
+
+type TagEvent = { type: 'tag' | 'lookup' | 'free'; group: number; copy: number; above: number; position: number }
+
+// Match upstream events(): groups push their witness indices, then each lookup takes the top index.
+export function tagSchedule(schedule: string, joins: string) {
+  const groups = Array.from(schedule).filter((op) => TAG_GROUPS.includes(op)).join('')
+  if (schedule.length > 14 || !groups || groups !== TAG_GROUPS.slice(0, groups.length) ||
+      !/^[234]{1,4}$/.test(joins) || joins.length !== groups.length) {
+    throw new Error('金库 Tags 调度或组合方式无效。')
+  }
+  const positions = Array.from(joins, (kind) => Array<number>(kind === '2' ? 2 : 3).fill(-1))
+  const stack: { group: number; copy: number }[] = []
+  const events: TagEvent[] = []
+  let count = 0
+  for (const op of schedule) {
+    const group = TAG_GROUPS.indexOf(op)
+    if (group >= 0) {
+      for (let copy = 0; copy < positions[group]!.length; copy++) stack.push({ group, copy })
+      events.push({ type: 'tag', group, copy: -1, above: stack.length, position: -1 })
+    } else if (op === 'l') {
+      const entry = stack.pop()
+      if (!entry) throw new Error('金库 Tags 调度找不到当前承诺组。')
+      positions[entry.group]![entry.copy] = count
+      events.push({ type: 'lookup', ...entry, above: stack.length, position: count++ })
+    } else if (op === 'f') {
+      events.push({ type: 'free', group: -1, copy: -1, above: stack.length, position: count++ })
+    } else {
+      throw new Error('金库 Tags 调度包含未知操作。')
+    }
+  }
+  if (stack.length || count > 10) throw new Error('金库 Tags 调度与位置数量不匹配。')
+  return { events, positions, count }
+}
+
+function appendGates(chunks: Uint8Array[], pub: Uint8Array, limits: readonly number[]) {
+  for (const limit of limits) {
+    chunks.push(Uint8Array.of(OP_OVER), pushNum(3), Uint8Array.of(OP_PICK, OP_CHECKSIGVERIFY))
+    chunks.push(
+      pushNum(3),
+      Uint8Array.of(OP_PICK, OP_SIZE),
+      pushNum(limit),
+      Uint8Array.of(OP_EQUALVERIFY, OP_OVER, OP_CHECKSIGVERIFY),
+    )
+    chunks.push(Uint8Array.of(OP_CODESEPARATOR, OP_CHECKSIGVERIFY, OP_CHECKSIGVERIFY))
+  }
+  chunks.push(pushData(pub), Uint8Array.of(OP_CHECKSIG))
+}
+
+export function buildP2wshTagsScript(
+  coms: Uint8Array[],
+  pub: Uint8Array,
+  limits: readonly number[],
+  schedule: string,
+  joins: string,
+): Uint8Array {
+  const { events, positions, count } = tagSchedule(schedule, joins)
+  if (count !== limits.length || coms.length < count + joins.length) throw new Error('金库 Tags 调度与金库参数不匹配。')
+  const below = positions.map((_, group) => `tag:${group}`)
+  for (let i = count - 1; i >= 0; i--) below.push(`T:${i}`, `A:${i}`, `H:${i}`, `B:${i}`, `idx:${i}`)
+  let pool = coms.length
+  let top = 0
+  const depth = (label: string) => top + pool + below.length - 1 - below.indexOf(label)
+  const chunks = coms.slice().reverse().map(pushData)
+  const roll = (label: string) => {
+    chunks.push(pushNum(depth(label)), Uint8Array.of(OP_ROLL))
+    below.splice(below.indexOf(label), 1)
+  }
+  for (const event of events) {
+    if (event.type === 'tag') {
+      for (const pos of positions[event.group]!) {
+        roll(`idx:${pos}`)
+        top++
+      }
+      chunks.push(Uint8Array.from(TAG_JOINS[joins[event.group]!]!), Uint8Array.of(OP_ROLL))
+      top++
+      pool--
+      roll(`tag:${event.group}`)
+      chunks.push(Uint8Array.of(OP_RIPEMD160, OP_EQUALVERIFY))
+    } else {
+      if (event.type === 'free') {
+        roll(`idx:${event.position}`)
+        top++
+      }
+      chunks.push(Uint8Array.of(OP_ROLL))
+      pool--
+      chunks.push(pushNum(depth(`H:${event.position}`)), Uint8Array.of(OP_PICK, OP_HASH160, OP_EQUALVERIFY))
+    }
+    top--
+  }
+  for (let i = 0; i < Math.floor(pool / 2); i++) chunks.push(Uint8Array.of(OP_2DROP))
+  if (pool % 2 === 1) chunks.push(Uint8Array.of(OP_DROP))
+  appendGates(chunks, pub, limits)
+  return concatAll(chunks)
+}
+
 export function buildP2wshPinsScript(
   coms: Uint8Array[],
   pub: Uint8Array,
@@ -416,17 +575,7 @@ export function buildP2wshPinsScript(
   }
   for (let i = 0; i < Math.floor(pool / 2); i++) chunks.push(Uint8Array.of(OP_2DROP))
   if (pool % 2 === 1) chunks.push(Uint8Array.of(OP_DROP))
-  for (let i = 0; i < h; i++) {
-    chunks.push(Uint8Array.of(OP_OVER), pushNum(3), Uint8Array.of(OP_PICK, OP_CHECKSIGVERIFY))
-    chunks.push(
-      pushNum(3),
-      Uint8Array.of(OP_PICK, OP_SIZE),
-      pushNum(limits[i]!),
-      Uint8Array.of(OP_EQUALVERIFY, OP_OVER, OP_CHECKSIGVERIFY),
-    )
-    chunks.push(Uint8Array.of(OP_CODESEPARATOR, OP_CHECKSIGVERIFY, OP_CHECKSIGVERIFY))
-  }
-  chunks.push(pushData(pub), Uint8Array.of(OP_CHECKSIG))
+  appendGates(chunks, pub, limits)
   return concatAll(chunks)
 }
 
@@ -434,7 +583,7 @@ function deriveAndValidateScript(
   scalars: bigint[],
   key: bigint,
   limits: readonly number[],
-  pins: number,
+  layout: PinsLayout | TagsLayout,
 ): { script: Uint8Array; ops: number } {
   if (key <= 0n || key >= SECP256K1_N) throw new Error('金库普通私钥超出 secp256k1 范围。')
   const maxD = Math.max(...limits)
@@ -453,14 +602,17 @@ function deriveAndValidateScript(
     if (gap <= 2n * L) throw new Error('金库标量接受窗口存在重叠。')
   }
   const pub = pubECDSA(toFixed32Bytes(key), true)
-  const script = buildP2wshPinsScript(coms, pub, limits, pins)
+  const script = 'joins' in layout
+    ? buildP2wshTagsScript(coms, pub, limits, layout.schedule, layout.joins)
+    : buildP2wshPinsScript(coms, pub, limits, layout.pins)
   const ops = countScriptOps(script)
   if (ops > MAX_OPS) throw new Error(`脚本操作数超过上限 (${ops} > ${MAX_OPS})。`)
-  if (script.length > MAX_SCRIPT) throw new Error(`脚本字节数超过上限 (${script.length} > ${MAX_SCRIPT})。`)
+  const scriptLimit = 'joins' in layout ? 3600 : MAX_SCRIPT
+  if (script.length > scriptLimit) throw new Error(`脚本字节数超过上限 (${script.length} > ${scriptLimit})。`)
   return { script, ops }
 }
 
-export function matchLevel(limits: readonly number[], commitments: number, pins: number): PqsbLevel | 0 {
+export function matchLevel(limits: readonly number[], commitments: number, pins: number): PqsbPinsLevel | 0 {
   for (const spec of Object.values(PQSB_LEVELS)) {
     if (
       spec.commitments === commitments &&
@@ -474,6 +626,17 @@ export function matchLevel(limits: readonly number[], commitments: number, pins:
   return 0
 }
 
+function matchesTagsLayout(spec: TagsLevelSpec, layout: TagsLayout, commitments: number, limits: readonly number[]) {
+  return spec.commitments === commitments && spec.schedule === layout.schedule && spec.joins === layout.joins &&
+    spec.limits.length === limits.length && spec.limits.every((limit, i) => limit === limits[i])
+}
+
+export function getVaultLevelSpec(vault: P2wshVaultJson): LevelSpec | undefined {
+  return vault.lock === 'p2wsh-tags'
+    ? Object.values(PQSB_TAGS_LEVELS).find((spec) => spec.cap === vault.cap && matchesTagsLayout(spec, vault, vault.scalars.length, vault.limits))
+    : getPqsbLevelSpec(matchLevel(vault.limits, vault.scalars.length, vault.pins))
+}
+
 export function addressForScript(script: Uint8Array, network: PqsbNetwork): string {
   const btcNet = btcNetworkFor(network)
   const pay = p2wsh({ type: 'wsh', script }, btcNet)
@@ -481,10 +644,10 @@ export function addressForScript(script: Uint8Array, network: PqsbNetwork): stri
   return pay.address
 }
 
-export function generatePqsbVault(network: PqsbNetwork, level: PqsbLevel = 80): VaultSummary {
-  const spec = PQSB_LEVELS[level]
-  if (!spec) throw new Error(`不支持的 PQSB 安全档位：${level}`)
-  const { limits, commitments: n, pins } = spec
+function generateVault<T extends (PinsLayout & { lock: 'p2wsh-pins' }) | TagsLayout>(
+  network: PqsbNetwork, spec: LevelEstimate, layout: T,
+): VaultSummary<VaultJson & T> {
+  const { limits, commitments: n } = spec
   const { L } = boundsForD(Math.max(...limits))
   const lo = L + 1n
   const hi = (SECP256K1_N - 1n) / 2n - L
@@ -497,28 +660,42 @@ export function generatePqsbVault(network: PqsbNetwork, level: PqsbLevel = 80): 
   shuffleInPlace(cells)
   const scalars = cells.map((c) => lo + BigInt(c) * width + randomBelow(spread))
   const key = 1n + randomBelow(SECP256K1_N - 1n)
-  const { script, ops } = deriveAndValidateScript(scalars, key, limits, pins)
-  const address = addressForScript(script, network)
-  const scriptHex = hex.encode(script)
-  const vault: P2wshVaultJson = {
-    lock: 'p2wsh-pins',
+  const { script, ops } = deriveAndValidateScript(scalars, key, limits, layout)
+  const vault = {
+    ...layout,
     network,
     limits: [...limits],
-    pins,
     scalars: scalars.map(toFixed32Hex),
     key: toFixed32Hex(key),
-    script: scriptHex,
+    script: hex.encode(script),
     spent_by: null,
   }
+  return describeVault(vault, script, ops, spec.level)
+}
+
+function describeVault<T extends VaultJson>(vault: T, script: Uint8Array, ops: number, level: PqsbLevel | 0): VaultSummary<T> {
   return {
     vault,
-    address,
+    address: addressForScript(script, vault.network),
     scriptHash: hex.encode(sha256(script)),
     scriptBytes: script.length,
     ops,
     level,
-    spentBy: null,
+    spentBy: vault.spent_by,
   }
+}
+
+export function generatePqsbPinsVault(network: PqsbNetwork, level: PqsbLevel = 80): VaultSummary<P2wshPinsVaultJson> {
+  const spec = PQSB_LEVELS[level as PqsbPinsLevel]
+  if (!spec) throw new Error(`不支持的 PQSB Pins 安全档位：${level}`)
+  return generateVault(network, spec, { lock: 'p2wsh-pins', pins: spec.pins })
+}
+
+export function generatePqsbTagsVault(network: PqsbNetwork, level: PqsbLevel = 80): VaultSummary<P2wshTagsVaultJson> {
+  const spec = PQSB_TAGS_LEVELS[level]
+  if (!spec) throw new Error(`不支持的 PQSB Tags 安全档位：${level}`)
+  const { lock, schedule, joins, cap } = spec
+  return generateVault(network, spec, { lock, schedule, joins, cap })
 }
 
 export function verifyVaultJson(raw: string | P2wshVaultJson, expectedNetwork?: PqsbNetwork): VaultSummary {
@@ -533,8 +710,10 @@ export function verifyVaultJson(raw: string | P2wshVaultJson, expectedNetwork?: 
     parsed = raw
   }
   if (!parsed || typeof parsed !== 'object') throw new Error('无效的金库文件结构。')
-  const obj = parsed as Partial<P2wshVaultJson>
-  if (obj.lock !== 'p2wsh-pins') throw new Error('该文件不是 PQSB SegWit (p2wsh-pins) 金库文件。')
+  const obj = parsed as Partial<VaultJson> & (
+    (Partial<PinsLayout> & { lock: 'p2wsh-pins' }) | (Partial<TagsLayout> & { lock: 'p2wsh-tags' })
+  )
+  if (obj.lock !== 'p2wsh-pins' && obj.lock !== 'p2wsh-tags') throw new Error('该文件不是本站支持的 PQSB SegWit 金库文件。')
   if (obj.network !== 'main' && obj.network !== 'test' && obj.network !== 'regtest') {
     throw new Error(`金库文件包含未知网络：${String(obj.network)}`)
   }
@@ -548,9 +727,6 @@ export function verifyVaultJson(raw: string | P2wshVaultJson, expectedNetwork?: 
     !obj.limits.every((d) => Number.isInteger(d) && d >= 30 && d <= 73)
   ) {
     throw new Error('金库文件缺少有效的 limits 参数。')
-  }
-  if (!Number.isInteger(obj.pins) || obj.pins! < 0 || obj.pins! > obj.limits.length) {
-    throw new Error('金库文件缺少有效的 pins 数量。')
   }
   if (
     !Array.isArray(obj.scalars) ||
@@ -566,20 +742,36 @@ export function verifyVaultJson(raw: string | P2wshVaultJson, expectedNetwork?: 
     throw new Error('金库文件缺少有效的 script 十六进制脚本。')
   }
 
+  const { scalars: rawScalars, limits } = obj
+  let layout: (PinsLayout & { lock: 'p2wsh-pins' }) | TagsLayout
+  if (obj.lock === 'p2wsh-tags') {
+    const { lock, schedule, joins, cap } = obj
+    if (typeof schedule !== 'string' || typeof joins !== 'string') throw new Error('金库文件缺少有效的 Tags 调度或组合方式。')
+    if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > 6) {
+      throw new Error('金库文件缺少有效的 Tags 排列上限。')
+    }
+    const tagLayout = { lock, schedule, joins, cap }
+    // The cap is a signing rule, not committed by the script. Never relax a published layout's cap.
+    const preset = Object.values(PQSB_TAGS_LEVELS).find((spec) => matchesTagsLayout(spec, tagLayout, rawScalars.length, limits))
+    if (preset && cap > preset.cap) throw new Error('金库 Tags 排列上限高于上游预设。')
+    layout = tagLayout
+  } else {
+    if (!Number.isInteger(obj.pins) || obj.pins! < 0 || obj.pins! > obj.limits.length) {
+      throw new Error('金库文件缺少有效的 pins 数量。')
+    }
+    layout = { lock: obj.lock, pins: obj.pins! }
+  }
   const scalars = obj.scalars.map((s) => BigInt(`0x${s}`))
   const key = BigInt(`0x${obj.key}`)
-  const { script, ops } = deriveAndValidateScript(scalars, key, obj.limits, obj.pins!)
+  const { script, ops } = deriveAndValidateScript(scalars, key, obj.limits, layout)
   const derivedHex = hex.encode(script)
   if (derivedHex !== obj.script.toLowerCase()) {
     throw new Error('金库私钥推导出的脚本与文件中的 script 不匹配。')
   }
-  const address = addressForScript(script, obj.network)
-
   const vault: P2wshVaultJson = {
-    lock: 'p2wsh-pins',
+    ...layout,
     network: obj.network,
     limits: [...obj.limits],
-    pins: obj.pins!,
     scalars: obj.scalars.map((s) => s.toLowerCase()),
     key: obj.key.toLowerCase(),
     script: derivedHex,
@@ -587,13 +779,5 @@ export function verifyVaultJson(raw: string | P2wshVaultJson, expectedNetwork?: 
     ...(typeof obj.spend_hex === 'string' ? { spend_hex: obj.spend_hex } : {}),
   }
 
-  return {
-    vault,
-    address,
-    scriptHash: hex.encode(sha256(script)),
-    scriptBytes: script.length,
-    ops,
-    level: matchLevel(obj.limits, obj.scalars.length, obj.pins!),
-    spentBy: vault.spent_by,
-  }
+  return describeVault(vault, script, ops, getVaultLevelSpec(vault)?.level ?? 0)
 }

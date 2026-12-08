@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { explorerBase, fetchAddressTransactions, fetchAddressUtxos, fetchFundingTransaction } from '../mempool-api'
 import type { AddressUtxo } from '../mempool-api'
-import { PQSB_LEVELS, verifyVaultJson } from '../pqsb-vault'
+import { getVaultLevelSpec, verifyVaultJson } from '../pqsb-vault'
 import type { VaultSummary } from '../pqsb-vault'
 import { readInscriptionPreview, readVaultPreview } from '../recent-blocks'
 import type { FundingTransaction, InscriptionPreview } from '../recent-blocks'
@@ -32,10 +32,7 @@ const showCryptoDetails = ref(false)
 let utxoQuery: AbortController | undefined
 let utxoPreviewAddress: string | undefined
 
-const inspectedSpec = computed(() => {
-  if (!inspected.value?.level) return null
-  return PQSB_LEVELS[inspected.value.level] ?? null
-})
+const inspectedSpec = computed(() => inspected.value && getVaultLevelSpec(inspected.value.vault))
 
 onMounted(() => {
   window.addEventListener('storage', syncStoredSignature)
@@ -309,7 +306,7 @@ function shortAddr(addr: string) {
         </label>
       </div>
       <p class="muted-desc">
-        读取本工具、Ord Dropz 或官方 PQSB CLI 的 <code>p2wsh-pins</code> 文件；密钥仅在浏览器本地核验，不上传服务器。
+        支持本工具、Ord Dropz 或 PQSB CLI 生成的 <code>p2wsh-pins</code> / <code>p2wsh-tags</code> 文件，密钥仅在本地核验。
       </p>
       <p v-if="importError" class="alert error" style="margin-bottom: 12px;">{{ importError }}</p>
       <p v-if="importNotice" class="alert warn" role="status">{{ importNotice }}</p>
@@ -379,11 +376,11 @@ function shortAddr(addr: string) {
               {{ inspected.vault.network === 'main' ? 'BITCOIN MAINNET' : inspected.vault.network === 'test' ? 'TESTNET4' : 'REGTEST' }}
             </span>
             <span class="badge subtle">
-              {{ inspected.level ? `${inspected.level}-bit` : 'Custom' }} · {{ inspected.vault.scalars.length }} commits · {{ inspected.vault.pins }} pins
+              {{ inspected.level ? `${inspected.level}-bit` : 'Custom' }} · {{ inspected.vault.scalars.length }} commits · {{ inspected.vault.lock === 'p2wsh-tags' ? `${inspected.vault.joins.length} tags` : `${inspected.vault.pins} pins` }}
             </span>
             <span v-if="signatureError" class="badge warn">签名记录损坏或冲突</span>
             <span v-else-if="inspected.spentBy" class="badge warn">已记录签出</span>
-            <span v-else class="badge ok">未签出（可解锁 1 次）</span>
+            <span v-else class="badge ok">未签出</span>
           </div>
           <p v-if="signatureError" class="alert error" role="alert">
             {{ signatureError }} 恢复前请勿用这里导出的备份重新签名。
@@ -425,7 +422,7 @@ function shortAddr(addr: string) {
             <dd class="mono">{{ inspected.scriptBytes.toLocaleString('en-US') }} bytes · {{ inspected.ops }} / 201 ops</dd>
             <dt>短签名字节限制 (D)</dt>
             <dd class="mono">[{{ inspected.vault.limits.join(', ') }}]</dd>
-            <dt v-if="inspectedSpec">算力参考</dt>
+            <dt v-if="inspectedSpec">解锁耗时参考</dt>
             <dd v-if="inspectedSpec">RTX 5090 {{ inspectedSpec.rtx5090Estimate }} · M3 GPU {{ inspectedSpec.m3GpuEstimate }}</dd>
             <dt>花费记录 (spent_by)</dt>
             <dd>
@@ -474,7 +471,7 @@ function shortAddr(addr: string) {
 
           <div v-else class="utxo-items">
             <p v-if="utxos.length > 1" class="alert warn" style="margin: 0 0 12px;">
-              注意：检测到该金库存在 {{ utxos.length }} 笔未花费输出。一个 PQSB 金库仅可安全签出一次，签出其中一笔后其余输出将无法再单独签出。
+              该金库有 {{ utxos.length }} 笔未花费输出；PQSB 仅能签出一次，签出其中一笔后其余输出将无法再单独签出。
             </p>
 
             <div v-for="u in utxos" :key="`${u.txid}:${u.vout}`" class="utxo-card">

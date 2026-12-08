@@ -100,7 +100,7 @@ def wait_for(process, log, read, ready):
     raise RuntimeError(f'{log.stem} 等待超时：{log.read_text(errors="replace")[-250:]}')
 
 
-def run_inscription(data, mime, *, test_unisat_builder=False, test_browser_solver=False):
+def run_inscription(data, mime, *, test_unisat_builder=False, browser_vault=None):
     validate(data, mime)
     pqsb = os.environ.get('PQSB_APP')
     if not pqsb or not (Path(pqsb) / 'qsb2').is_dir():
@@ -163,21 +163,26 @@ def run_inscription(data, mime, *, test_unisat_builder=False, test_browser_solve
         mining_address = rpc('getnewaddress', '', 'bech32m', wallet=True)
         mine(101)
         pqsb_args = [sys.executable, '-m', 'qsb2', 'p2wsh']
-        lock, address = create_vault(work, 'regtest', '80' if test_browser_solver else '64', pqsb)
+        wallet_fixture = ROOT / 'scripts/regtest/unisat_fixture.mjs'
+        if browser_vault in ('pins', 'tags'):
+            lock = work / 'lock.json'
+            address = command(['node', str(wallet_fixture), 'vault', str(lock), browser_vault])
+        else:
+            lock, address = create_vault(work, 'regtest', '64', pqsb)
+        vault = json.loads(lock.read_text())
         content = work / f'inscription.{FILES[mime]}'
         content.write_bytes(data)
-        postage = 20_000 if test_browser_solver else POSTAGE
-        spend_fee = 11 * 1_073 if test_browser_solver else SPEND_FEE
+        postage = 20_000 if browser_vault else POSTAGE
         if test_unisat_builder:
-            fixture = ROOT / 'scripts/regtest/unisat_fixture.mjs'
             backup = str(work / 'unisat-order.json')
-            payment = json.loads(command(['node', str(fixture), 'prepare', backup, str(content), mime, address]))
+            extra_postage = [str(postage)] if browser_vault else []
+            payment = json.loads(command(['node', str(wallet_fixture), 'prepare', backup, str(content), mime, address, *extra_postage]))
             postage = payment['postage']
             commit_id = rpc('sendtoaddress', payment['address'], str(Decimal(payment['amount']) / 100_000_000), wallet=True)
             mine(1)
             commit = work / 'commit.hex'
             commit.write_text(rpc('getrawtransaction', commit_id))
-            signed = json.loads(command(['node', str(fixture), 'reveal', backup, commit_id, str(commit)]))
+            signed = json.loads(command(['node', str(wallet_fixture), 'reveal', backup, commit_id, str(commit)]))
             acceptance = rpc('testmempoolaccept', json.dumps([signed['hex']]))[0]
             check(acceptance['allowed'], f'UniSat 揭示交易未通过节点策略：{acceptance}')
             check(rpc('sendrawtransaction', signed['hex']) == signed['id'], 'UniSat 揭示交易 ID 不一致。')
@@ -205,16 +210,18 @@ def run_inscription(data, mime, *, test_unisat_builder=False, test_browser_solve
         destination = rpc('getnewaddress', '', 'bech32m', wallet=True)
         funding = work / 'funding.hex'
         funding.write_text(reveal['hex'])
-        if test_browser_solver:
+        if browser_vault:
             fixture = work / 'browser-fixture.json'
             fixture.write_text(json.dumps({
-                'vault': json.loads(lock.read_text()), 'funding': reveal['hex'], 'recipient': destination,
+                'vault': vault, 'funding': reveal['hex'], 'recipient': destination,
                 'utxo': {'txid': reveal['txid'], 'vout': 0, 'value': postage, 'status': {'confirmed': True}},
-                'fee': spend_fee,
+                'feeRate': 11,
             }))
-            spend = command(['node', str(ROOT / 'scripts/regtest/browser_solver_fixture.mjs'), str(fixture)], timeout=900)
+            signed = json.loads(command(['node', str(ROOT / 'scripts/regtest/browser_solver_fixture.mjs'), str(fixture)], timeout=900))
+            spend, spend_fee = signed['hex'], signed['fee']
         else:
             spend_file = work / 'lock.spend.hex'
+            spend_fee = SPEND_FEE
             command([*pqsb_args, 'spend', str(lock), '--outpoint', point, '--amount', str(postage),
                      '--to', destination, '--fee', str(SPEND_FEE), '--funding', str(funding)], cwd=pqsb)
             spend = spend_file.read_text().strip()
@@ -228,7 +235,7 @@ def run_inscription(data, mime, *, test_unisat_builder=False, test_browser_solve
               and read(f'/content/{inscription}') == data,
               '解锁后 ord 未确认同一聪和铭文随交易转移。')
         return {
-            'inscriptionId': inscription, 'contentHash': hashlib.sha256(data).hexdigest(),
+            'inscriptionId': inscription, 'contentHash': hashlib.sha256(data).hexdigest(), 'lockType': vault['lock'],
             'commitTxid': order['commit'], 'revealTxid': order['reveal'], 'spendTxid': spend_txid,
             'vaultAddress': address, 'lockedSatpoint': before['satpoint'], 'releasedSatpoint': after['satpoint'],
             'revealHeight': reveal_height, 'spendHeight': spend_height, 'sat': before['sat'],
@@ -302,7 +309,7 @@ def local_unlock_request(payload, pqsb):
     if not isinstance(payload, dict):
         raise ValueError('解锁参数无效。')
     vault = payload.get('vault')
-    if not isinstance(vault, dict) or vault.get('lock') != 'p2wsh-pins' or vault.get('network') not in ('main', 'test'):
+    if not isinstance(vault, dict) or vault.get('lock') not in ('p2wsh-pins', 'p2wsh-tags') or vault.get('network') not in ('main', 'test'):
         raise ValueError('请选择主网或 Testnet4 的 PQSB 金库。')
     if vault.get('spent_by') or vault.get('spend_hex'):
         raise ValueError('该金库已签过，请恢复同一笔交易。')

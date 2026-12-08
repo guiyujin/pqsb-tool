@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Address, NETWORK, RawTx, TEST_NETWORK, Transaction } from '@scure/btc-signer'
 import { sha256x2 } from '@scure/btc-signer/utils.js'
-import { boundsForD, generatePqsbVault } from '../../src/pqsb-vault.ts'
+import { boundsForD, generatePqsbPinsVault } from '../../src/pqsb-vault.ts'
 import { browserSearch, locktimeStart, prefixTableSize, sequenceFor } from '../../src/browser-solver/transaction.ts'
 import { IV, K, advanceRounds, hashTemplate, templateDigest } from '../../src/browser-solver/sha.ts'
 import { createUnlockPlan, validateSignedUnlock } from '../../src/vault-unlock.ts'
 
-const vault = generatePqsbVault('test', 80)
+const vault = generatePqsbPinsVault('test', 80)
 const recipient = Address(TEST_NETWORK).encode({ type: 'wpkh', hash: new Uint8Array(20).fill(4) })
 const plan = createUnlockPlan(vault, { txid: '0102ff01'.repeat(8), vout: 2, value: 8000,
   status: { confirmed: true } }, recipient, 2200)
@@ -15,7 +15,7 @@ const plan = createUnlockPlan(vault, { txid: '0102ff01'.repeat(8), vout: 2, valu
 test('BIP143 preimages, SHA templates, and partial-round skips match across all PQSB levels', () => {
   const rot = (x, n) => (x >>> n) | (x << (32 - n))
   for (const level of [64, 72, 80, 87, 88, 95]) {
-    const v = generatePqsbVault('test', level)
+    const v = generatePqsbPinsVault('test', level)
     const p = createUnlockPlan(v, { txid: '0102ff01'.repeat(8), vout: 2, value: 8000, status: { confirmed: true } }, recipient, 2200)
     const sequence = sequenceFor(1)
     const nonce = locktimeStart + 1251
@@ -66,7 +66,7 @@ test('BIP143 preimages, SHA templates, and partial-round skips match across all 
 })
 
 test('browser search accepts mainnet and decodes the recipient on its own network', () => {
-  const main = generatePqsbVault('main', 80)
+  const main = generatePqsbPinsVault('main', 80)
   const mainRecipient = Address(NETWORK).encode({ type: 'wpkh', hash: new Uint8Array(20).fill(4) })
   const mainPlan = createUnlockPlan(main, { txid: plan.txid, vout: plan.vout, value: plan.value,
     status: { confirmed: true } }, mainRecipient, plan.fee)
@@ -76,7 +76,7 @@ test('browser search accepts mainnet and decodes the recipient on its own networ
 })
 
 test('browser search refuses mismatched networks or scripts', () => {
-  for (const unsafe of [{ ...vault.vault, network: 'main' }, generatePqsbVault('test', 72).vault]) {
+  for (const unsafe of [{ ...vault.vault, network: 'main' }, generatePqsbPinsVault('test', 72).vault]) {
     assert.throws(() => browserSearch(unsafe, plan, sequenceFor(1)), /脚本|网络/)
   }
 })
@@ -87,7 +87,7 @@ test('GPU prefilter retains exact first-gate matches near scalar and digest boun
   const half = (n + 1n) / 2n
   const mod = (x) => ((x % n) + n) % n
   for (const level of [64, 72, 80, 87, 88, 95]) {
-    const v = generatePqsbVault('test', level)
+    const v = generatePqsbPinsVault('test', level)
     const p = createUnlockPlan(v, { txid: plan.txid, vout: plan.vout, value: plan.value, status: { confirmed: true } }, recipient, plan.fee)
     const { a, L } = boundsForD(v.vault.limits[0])
     const { prefixTable: table, prefixShift } = browserSearch(v.vault, p, sequenceFor(1))
@@ -113,7 +113,7 @@ test('GPU prefilter retains exact first-gate matches near scalar and digest boun
 })
 
 test('64-bit solver produces a valid signed unlock transaction end-to-end', () => {
-  const v64 = generatePqsbVault('test', 64)
+  const v64 = generatePqsbPinsVault('test', 64)
   const p64 = createUnlockPlan(v64, { txid: plan.txid, vout: plan.vout, value: plan.value, status: { confirmed: true } }, recipient, plan.fee)
   let signedHex
   for (let seq = 1; seq <= 4 && !signedHex; seq++) {

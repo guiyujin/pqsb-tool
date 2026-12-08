@@ -6,7 +6,8 @@ import { Address } from '@scure/btc-signer'
 import { hash160, pubECDSA } from '@scure/btc-signer/utils.js'
 import { hex } from '@scure/base'
 import {
-  generatePqsbVault, btcNetworkFor, verifyVaultJson, boundsForD, buildP2wshPinsScript, encodeDerSig,
+  generatePqsbPinsVault, generatePqsbTagsVault, PQSB_TAGS_LEVELS, btcNetworkFor, verifyVaultJson, boundsForD,
+  buildP2wshPinsScript, encodeDerSig, pqsbSpendVsize,
 } from '../../src/pqsb-vault.ts'
 import { createUnlockPlan } from '../../src/vault-unlock.ts'
 
@@ -19,13 +20,14 @@ const lan = process.env.PQSB_BROWSER_TEST_LAN
 if (lan && (!fixture || network !== 'test' || new URL(lan).protocol !== 'http:')) {
   throw new Error('The HTTP LAN fixture must use a disposable Testnet4 vault')
 }
-const vault = fixture ? verifyVaultJson({ ...fixture.vault, network }) : generatePqsbVault('test', 80)
+const vault = fixture ? verifyVaultJson({ ...fixture.vault, network }) : generatePqsbPinsVault('test', 80)
 const recipient = Address(btcNetworkFor(network)).encode(fixture
   ? Address(btcNetworkFor('regtest')).decode(fixture.recipient)
   : { type: 'wpkh', hash: new Uint8Array(20).fill(3) })
+const fee = fixture?.feeRate ? fixture.feeRate * pqsbSpendVsize(vault.vault) : fixture?.fee || 2200
 const plan = createUnlockPlan(vault, fixture?.utxo || {
   txid: '1f'.repeat(32), vout: 0, value: 10_000, status: { confirmed: true },
-}, recipient, fixture?.fee || 2200)
+}, recipient, fee)
 const vite = fixture
   ? await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } })
   : await createServer({
@@ -83,19 +85,18 @@ try {
       if (pathname.endsWith(`/${plan.txid}`)) return route.fulfill({ json: tx })
       return route.abort()
     })
-    await page.addInitScript((summary) => {
+    await page.addInitScript(() => {
       localStorage.setItem('pqsb.disclaimerAccepted.v1', '1')
-      if (!localStorage.getItem('pqsb.quantumVaults.v1')) {
-        localStorage.setItem('pqsb.quantumVaults.v1', JSON.stringify([{
-          id: summary.address, address: summary.address, createdAt: new Date().toISOString(),
-          network: summary.vault.network, level: summary.level, vault: summary.vault,
-        }]))
-      }
-    }, vault)
+    })
     // Serve locally built files under an intercepted HTTPS origin, with no public requests.
     await page.goto(site)
     assert.equal(await page.evaluate(() => window.isSecureContext), true)
     await page.getByRole('button', { name: '金库管理 / 解锁' }).click()
+    const importFile = page.locator('.vault-sidebar input[type="file"]')
+    // Keep the external file's shape and secrets; only map the regtest address encoding for the web UI.
+    await importFile.setInputFiles({
+      name: 'lock.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...fixture.vault, network })),
+    })
     await page.locator('.vault-card-item').getByText('暂无铭文').waitFor()
     outputs = [fixture.utxo]
     await page.getByRole('button', { name: '刷新链上状态' }).click()
@@ -167,7 +168,6 @@ try {
     await page.getByRole('button', { name: '移除记录' }).click()
     assert.equal(await page.evaluate((address) => localStorage.getItem(`pqsb.signedVault.v1.${address}`), vault.address), '{broken')
     fundingAvailable = false
-    const importFile = page.locator('.vault-sidebar input[type="file"]')
     const backup = {
       name: 'signed-lock.json', mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({ ...vault.vault, spent_by: id, spend_hex: raw })),
@@ -183,11 +183,14 @@ try {
     assert.equal((await signed()).spend_hex, raw)
     await observer.close()
     assert.equal(posts, 0, 'Signing and reviewing did not broadcast or use a signing endpoint')
-    console.log(raw)
+    console.log(fixture.feeRate ? JSON.stringify({ hex: raw, fee: plan.fee }) : raw)
   } else {
     const levels = [64, 72, 80, 87, 88, 95].map((level) => ({
-      label: String(level), summary: generatePqsbVault('test', level),
+      label: String(level), summary: generatePqsbPinsVault('test', level),
     }))
+    for (const { level } of Object.values(PQSB_TAGS_LEVELS)) {
+      levels.push({ label: `tags-${level}`, summary: generatePqsbTagsVault('test', level) })
+    }
     for (const [count, gateCount, offset] of [[14, 1, 61], [13, 2, 62], [17, 1, 63]]) {
       const limit = 55
       const limits = Array(gateCount).fill(limit)

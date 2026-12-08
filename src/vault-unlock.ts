@@ -1,6 +1,6 @@
 import { hex } from '@scure/base'
 import { Address, OutScript, Transaction } from '@scure/btc-signer'
-import { btcNetworkFor, pqsbSpendVsize, withdrawalReserve } from './pqsb-vault.ts'
+import { btcNetworkFor, pqsbSpendVsize, pqsbWitnessItems, withdrawalReserve } from './pqsb-vault.ts'
 import type { VaultSummary } from './pqsb-vault.ts'
 import { verifyPqsbWitness } from './pqsb-witness.ts'
 import { fetchTxHex } from './mempool-api.ts'
@@ -33,10 +33,13 @@ export function createUnlockPlan(summary: VaultSummary, utxo: AddressUtxo, recip
   }
   const received = utxo.value - fee
   if (received < withdrawalReserve) throw new Error(`扣除矿工费后至少需保留 ${withdrawalReserve} 聪。`)
+  const tagPolicy = vault.lock === 'p2wsh-tags' ? {
+    commitments: vault.scalars.length, schedule: vault.schedule, joins: vault.joins, cap: vault.cap,
+  } : undefined
   return {
     network, txid: utxo.txid, vout: utxo.vout, value: utxo.value, fee, received,
     recipient: addresses.encode(destination), witnessScript: vault.script,
-    witnessItems: 2 + vault.limits.length * 5 + vault.pins, vaultScript: `0020${scriptHash}`,
+    witnessItems: pqsbWitnessItems(vault), vaultScript: `0020${scriptHash}`, tagPolicy,
     lockFilename: `pqsb-lock-${scriptHash.slice(0, 16)}.json`,
   } as const
 }
@@ -87,7 +90,7 @@ function checkSignedUnlock(plan: UnlockPlan, { encoded, tx }: ReturnType<typeof 
   if (recipient !== plan.recipient) throw new Error('解锁交易的收款地址与预览不符。')
   if (tx.getOutput(0).amount !== BigInt(plan.received)) throw new Error('解锁交易的到账金额或矿工费与预览不符。')
   if (plan.fee < Math.ceil(tx.vsize * 0.1)) throw new Error('签名交易的实际费率低于 0.1 sat/vB。')
-  verifyPqsbWitness(tx, script, witness.slice(0, -1), BigInt(plan.value))
+  verifyPqsbWitness(tx, script, witness.slice(0, -1), BigInt(plan.value), plan.tagPolicy)
   return { id: tx.id, hex: encoded, fee: plan.fee, received: plan.received, vsize: tx.vsize }
 }
 

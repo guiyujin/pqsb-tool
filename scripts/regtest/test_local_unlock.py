@@ -30,6 +30,15 @@ class LocalUnlockTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             local_unlock_request({**self.request, 'vault': {**self.vault, 'spent_by': '04' * 32}}, Path(self.folder))
 
+    def test_tags_vault_is_accepted_by_local_unlock(self):
+        tags_vault = {'lock': 'p2wsh-tags', 'network': 'test', 'script': self.script,
+                      'key': '01' * 32, 'scalars': ['02' * 32], 'schedule': 'AlBllCllllf', 'joins': '224', 'cap': 2,
+                      'limits': [59], 'spent_by': None}
+        with patch('inscribe.Thread') as thread:
+            response = local_unlock_request({**self.request, 'vault': tags_vault}, Path(self.folder))
+            thread.assert_called_once()
+        self.assertEqual(response, {'state': 'working'})
+
     def test_existing_signed_file_is_reused_without_starting_another_signer(self):
         work = Path(self.folder) / self.lock_id
         work.mkdir()

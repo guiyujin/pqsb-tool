@@ -12,10 +12,11 @@ import {
 import type { RecommendedFees, TxStatus } from '../mempool-api'
 import {
   PQSB_LEVELS,
+  PQSB_TAGS_LEVELS,
   estimatePqsbWithdrawal,
-  generatePqsbVault,
+  generatePqsbTagsVault,
   getPqsbLevelSpec,
-  matchLevel,
+  getVaultLevelSpec,
   pqsbSpendVsize,
   verifyVaultJson,
   withdrawalReserve,
@@ -108,13 +109,13 @@ let pollTimer: number | undefined
 
 const networkLabel = computed(() => 'Bitcoin 主网')
 const explorer = computed(() => explorerBase(selectedNetwork.value))
-const levelSpec = computed(() => getPqsbLevelSpec(securityLevel.value))
+const levelSpec = computed(() => getPqsbLevelSpec(securityLevel.value, 'p2wsh-tags'))
+const displayedVault = computed(() => activeOrder.value?.vault ?? (vaultMode.value === 'import' ? importedVault.value?.vault : undefined))
+const displayedLock = computed(() => displayedVault.value?.lock ?? (vaultMode.value === 'auto' ? 'p2wsh-tags' : undefined))
+const levelOptions = computed(() => displayedLock.value === 'p2wsh-pins' ? PQSB_LEVELS : PQSB_TAGS_LEVELS)
 const displayedLevelSpec = computed(() => {
-  const vault = activeOrder.value?.vault
-  if (vault) return getPqsbLevelSpec(matchLevel(vault.limits, vault.scalars.length, vault.pins))
-  return vaultMode.value === 'import'
-    ? getPqsbLevelSpec(importedVault.value?.level ?? 0)
-    : levelSpec.value
+  if (displayedVault.value) return getVaultLevelSpec(displayedVault.value)
+  return vaultMode.value === 'auto' ? levelSpec.value : undefined
 })
 const hasValidPayload = computed(
   () => !!payloadBytes.value && payloadBytes.value.length > 0 && payloadBytes.value.length <= MAX_INSCRIPTION_BYTES,
@@ -396,7 +397,7 @@ async function buildOrder() {
       summary = importedVault.value
     } else {
       if (!levelSpec.value) throw new Error('请输入支持的抗量子安全档位。')
-      summary = generatePqsbVault(selectedNetwork.value, levelSpec.value.level)
+      summary = generatePqsbTagsVault(selectedNetwork.value, levelSpec.value.level)
     }
 
     const order = createOrder(payloadBytes.value, payloadMime.value, summary.address, cleanRate, {
@@ -841,7 +842,7 @@ async function copyValue(key: string, value: string) {
         <div class="card-head">
           <div>
             <span class="kicker">STEP 02 · PQSB SEGWIT v0 VAULT</span>
-            <h2>配置抗量子金库 (p2wsh-pins)</h2>
+            <h2>配置抗量子金库<span v-if="displayedLock"> ({{ displayedLock }})</span></h2>
           </div>
           <div class="seg-tabs">
             <button type="button" :class="{ active: vaultMode === 'auto' }" :disabled="!!activeOrder" @click="vaultMode = 'auto'">
@@ -853,11 +854,15 @@ async function copyValue(key: string, value: string) {
           </div>
         </div>
 
+        <p class="muted-desc">
+          默认新建 Tags 金库（同档位解锁耗时约为旧版 Pins 的 1/7–1/20），推荐 80-bit；已有 Pins 金库可在「金库管理 / 解锁」直接解锁。
+        </p>
+
         <div v-if="vaultMode === 'auto'" class="vault-config">
-          <label class="field-label">选择抗量子伪造安全档位</label>
-          <div class="pill-row level-pills">
+          <label class="field-label">{{ displayedLock === 'p2wsh-pins' ? 'Pins' : 'Tags' }} 安全档位（{{ Object.keys(levelOptions).length }} 档）</label>
+          <div class="level-pills" :class="{ 'level-pills--pins': displayedLock === 'p2wsh-pins' }">
             <button
-              v-for="spec in Object.values(PQSB_LEVELS)"
+              v-for="spec in Object.values(levelOptions)"
               :key="spec.level"
               type="button"
               class="choice-pill"
@@ -870,10 +875,10 @@ async function copyValue(key: string, value: string) {
             </button>
           </div>
           <p v-if="displayedLevelSpec" class="field-hint">
-            {{ displayedLevelSpec.level }}-bit：{{ displayedLevelSpec.commitments }} commits · {{ displayedLevelSpec.pins }} pins · 解锁参考 {{ displayedLevelSpec.rtx5090Estimate }} (5090) / {{ displayedLevelSpec.m3GpuEstimate }} (M3)
+            {{ displayedLevelSpec.level }}-bit：{{ displayedLevelSpec.commitments }} commits · {{ 'joins' in displayedLevelSpec ? `${displayedLevelSpec.joins.length} tags` : `${displayedLevelSpec.pins} pins` }} · 原生求解耗时参考：RTX 5090 {{ displayedLevelSpec.rtx5090Estimate }} / M3 GPU {{ displayedLevelSpec.m3GpuEstimate }}
           </p>
           <p v-if="selectedNetwork === 'main' && displayedLevelSpec && displayedLevelSpec.level < 80" class="alert warn">
-            提示：主网真实资产建议使用 80-bit 或更高档位；64/72-bit 仅建议在测试网验证。
+            低于 80-bit 仅适合测试或小额体验，主网资产建议选 80-bit 及以上。
           </p>
         </div>
 
@@ -888,13 +893,13 @@ async function copyValue(key: string, value: string) {
             <span class="muted-inline">({{ importedVaultName }} · {{ importedVault.level || 'Custom' }}-bit)</span>
           </div>
           <p v-else class="muted-desc">
-            支持导入本工具、Ord Dropz 或官方 <code>python3 -m qsb2 p2wsh new</code> 生成的尚未花费的 <code>lock.json</code>。
+            支持导入本工具、Ord Dropz 或 PQSB CLI（<code>python3 -m qsb2 p2wsh new</code>）生成的未花费 <code>lock.json</code>。
           </p>
         </div>
 
         <div class="postage-block">
           <div class="postage-head">
-            <label for="postage-sats" class="field-label">金库随附余额（sat · 锁在铭文里的个人 BTC，非手续费）</label>
+            <label for="postage-sats" class="field-label">金库随附余额（sat，随铭文锁入）</label>
           </div>
           <div class="postage-row">
             <div class="pill-row">
@@ -945,7 +950,7 @@ async function copyValue(key: string, value: string) {
             </div>
           </div>
           <p v-if="withdrawal" class="field-hint">
-            <strong class="withdrawal-ownership">这笔 BTC 仍归你所有</strong>：未来将铭文从金库转回普通钱包时，直接从中扣除约 {{ withdrawalVsize?.toLocaleString('en-US') }} vB 的解锁矿工费（按当前 {{ displayedFeeRate }} sat/vB 估算），余下部分（至少 {{ withdrawalReserve }} sat）随铭文退回给你。
+            <strong class="withdrawal-ownership">这笔 BTC 仍归你所有</strong>：以后从金库转出铭文时，将从中扣除解锁矿工费（约 {{ withdrawalVsize?.toLocaleString('en-US') }} vB，按 {{ displayedFeeRate }} sat/vB 估算），其余余额（至少 {{ withdrawalReserve }} sat）随铭文退回钱包。
           </p>
         </div>
       </section>
@@ -995,7 +1000,7 @@ async function copyValue(key: string, value: string) {
         </div>
         <p v-if="draftFeeRate === null" class="field-hint warn-text">请输入 0.1–1000 sat/vB 的费率。</p>
         <p v-else-if="draftFeeRate < 1" class="alert warn" style="margin: 0 0 14px;">
-          提示：低于 1 sat/vB 属于超低费率，部分传统节点默认中继门限为 1 sat/vB，广播 Reveal 或等待打包确认可能需要较长时间。
+          低于 1 sat/vB 时部分节点可能不予中继，广播和确认耗时可能较长。
         </p>
 
         <button
@@ -1044,12 +1049,12 @@ async function copyValue(key: string, value: string) {
         <!-- Backup Gate -->
         <div class="backup-gate">
           <div class="gate-title">
-            <strong>1. 务必离线保存 PQSB 金库密钥文件</strong>
-            <span class="badge warn" v-if="!downloadedLock">必须先下载</span>
+            <strong>1. 下载并保存 lock.json 密钥</strong>
+            <span class="badge warn" v-if="!downloadedLock">未下载</span>
             <span class="badge ok" v-else>已下载</span>
           </div>
           <p class="muted-desc">
-            该金库地址与你的钱包助记词无关！如果丢失 <code>lock.json</code>，锁入金库的铭文将<strong>永远无法取出</strong>。
+            金库私钥独立于钱包助记词，丢失 <code>lock.json</code> 将无法取出铭文。
           </p>
           <div class="gate-actions">
             <button type="button" class="btn-outline accent" @click="downloadVaultLock">
@@ -1065,11 +1070,11 @@ async function copyValue(key: string, value: string) {
           </div>
           <label v-if="!fundingTxid" class="confirm-check">
             <input v-model="backupConfirmed" type="checkbox" :disabled="!downloadedLock" />
-            <span>我确认已下载并妥善保存 <code>lock.json</code>（理解它是一次性随机密钥，丢失无法找回）</span>
+            <span>我已下载并保存 <code>lock.json</code></span>
           </label>
           <label v-if="!fundingTxid" class="confirm-check" style="margin-top: 8px;">
             <input v-model="autoChainReveal" type="checkbox" />
-            <span>Commit 进入内存池后自动链式广播 Reveal（0-conf 无需再手动点击）</span>
+            <span>Commit 发出后自动广播 Reveal（无需手动点击）</span>
           </label>
         </div>
 
@@ -1226,7 +1231,7 @@ async function copyValue(key: string, value: string) {
             <strong>{{ displayedLevelSpec ? `${displayedLevelSpec.level}-bit · ${displayedLevelSpec.commitments} commits` : activeOrder || importedVault ? '自定义金库' : '—' }}</strong>
           </div>
           <div>
-            <span>预期解锁算力</span>
+            <span>解锁耗时参考</span>
             <strong>{{ displayedLevelSpec ? `${displayedLevelSpec.rtx5090Estimate} (5090) / ${displayedLevelSpec.m3GpuEstimate} (M3)` : '—' }}</strong>
           </div>
           <div>
@@ -1258,9 +1263,9 @@ async function copyValue(key: string, value: string) {
         </div>
 
         <div class="safety-note">
-          <strong>平台服务费：0 sat（纯开源前端自铭刻）</strong>
+          <strong>零平台服务费</strong>
           <p>
-            仅支付比特币链上矿工费与锁入你本人金库的邮资。所有签名密钥（<code>scalars</code>、<code>key</code>、<code>revealKey</code>）全部在本地浏览器生成。
+            仅支付链上矿工费与铭文邮资，所有密钥（<code>scalars</code>、<code>key</code>、<code>revealKey</code>）均在本地浏览器生成。
           </p>
         </div>
 

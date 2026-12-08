@@ -755,11 +755,25 @@ h4 {
   width: 58px;
 }
 
+.level-pills {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 560px;
+}
+
+.level-pills--pins {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: 336px;
+}
+
 .level-pills .choice-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  padding: 8px 6px;
 }
 
 .pill-tag {
@@ -1856,6 +1870,9 @@ h4 {
 }
 
 @media (max-width: 580px) {
+  .level-pills {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .unlock-inputs, .withdrawal-estimate {
     grid-template-columns: 1fr;
   }

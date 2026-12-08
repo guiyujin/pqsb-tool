@@ -3,12 +3,16 @@ import { ripemd160 } from '@noble/hashes/legacy.js'
 import { OP, ScriptNum } from '@scure/btc-signer'
 import type { Transaction } from '@scure/btc-signer'
 import { equalBytes, hash160 } from '@scure/btc-signer/utils.js'
+import { prepareTagSelections } from './browser-solver/tags.ts'
+import type { TagWitnessPolicy } from './browser-solver/tags.ts'
+
+export type { TagWitnessPolicy } from './browser-solver/tags.ts'
 
 const scriptNum = ScriptNum(4, true)
 
-// Execute only the opcodes emitted by buildP2wshPinsScript. The caller has
+// Execute only the opcodes emitted by the PQSB script builders. The caller has
 // already matched the witness script against the verified vault.
-export function verifyPqsbWitness(tx: Transaction, script: Uint8Array, args: Uint8Array[], amount: bigint) {
+export function verifyPqsbWitness(tx: Transaction, script: Uint8Array, args: Uint8Array[], amount: bigint, policy?: TagWitnessPolicy) {
   const invalid = () => new Error('解锁交易的 PQSB 见证未通过签名或脚本校验。')
   if (args.some((item) => item.length > 520)) throw invalid()
   const stack = args.slice()
@@ -42,8 +46,16 @@ export function verifyPqsbWitness(tx: Transaction, script: Uint8Array, args: Uin
     } else if (op === OP.DROP || op === OP['2DROP']) {
       pop()
       if (op === OP['2DROP']) pop()
-    } else if (op === OP.ADD) {
-      stack.push(scriptNum.encode(popNum() + popNum()))
+    } else if (op === OP['2DUP'] || op === OP['3DUP']) {
+      const count = op === OP['2DUP'] ? 2 : 3
+      if (stack.length < count) throw invalid()
+      stack.push(...stack.slice(-count))
+    } else if (op === OP.ADD || op === OP.SUB) {
+      const right = popNum(), left = popNum()
+      stack.push(scriptNum.encode(op === OP.ADD ? left + right : left - right))
+    } else if (op === OP.ABS) {
+      const n = popNum()
+      stack.push(scriptNum.encode(n < 0n ? -n : n))
     } else if (op === OP.HASH160 || op === OP.RIPEMD160) {
       stack.push(op === OP.HASH160 ? hash160(pop()) : ripemd160(pop()))
     } else if (op === OP.EQUALVERIFY) {
@@ -63,4 +75,11 @@ export function verifyPqsbWitness(tx: Transaction, script: Uint8Array, args: Uin
     }
   }
   if (stack.length !== 1 || !equalBytes(pop(), Uint8Array.of(1))) throw invalid()
+  if (policy) {
+    const selections = prepareTagSelections(policy)
+    const numbers = Array.from({ length: selections.count }, (_, i) => {
+      try { return Number(scriptNum.decode(args[args.length - 1 - i * 5]!)) } catch { throw invalid() }
+    })
+    if (!selections.verify(numbers)) throw new Error('解锁交易的 Tags 见证超出金库允许的排列数。')
+  }
 }

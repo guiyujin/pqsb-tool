@@ -4,6 +4,7 @@ import { concatBytes, pubECDSA, sha256, sha256x2, signECDSA } from '@scure/btc-s
 import { boundsForD, btcNetworkFor, encodeDerSig, verifyVaultJson } from '../pqsb-vault.ts'
 import type { P2wshVaultJson, PqsbLevel } from '../pqsb-vault.ts'
 import type { UnlockPlan } from '../vault-unlock.ts'
+import { prepareTagSelections } from './tags.ts'
 
 export const locktimeStart = 500_000_000
 export const locktimeCount = 2 ** 29
@@ -98,6 +99,10 @@ export function prepareBrowserSearch(vault: P2wshVaultJson, plan: UnlockPlan) {
   }
   const summary = verifyVaultJson(vault, plan.network)
   if (summary.spentBy || vault.spend_hex) throw new Error('该金库已签名，请恢复原交易。')
+  const tagSelections = vault.lock === 'p2wsh-tags'
+    ? prepareTagSelections({ commitments: vault.scalars.length, schedule: vault.schedule, joins: vault.joins, cap: vault.cap })
+    : undefined
+  const pins = vault.lock === 'p2wsh-pins' ? vault.pins : 0
   const script = hex.decode(vault.script)
   const scripts = separate(script)
   if (scripts.length !== vault.limits.length + 1 || scripts.length < 2) {
@@ -125,6 +130,7 @@ export function prepareBrowserSearch(vault: P2wshVaultJson, plan: UnlockPlan) {
 
   // Scale the first-gate prefix bit width with limits[0] so wide-window layouts (64/72-bit)
   // still fit sparsely inside the fixed GPU lookup table without false negatives.
+  // Validated commitments require L < s <= (N - 1) / 2, which implies limits[0] <= 59.
   const prefixShift = Math.max(0, (vault.limits[0]! - 56) * 8)
   const prefixTable = new Uint32Array(prefixTableSize)
   const shiftBits = BigInt(224 + prefixShift)
@@ -159,6 +165,8 @@ export function prepareBrowserSearch(vault: P2wshVaultJson, plan: UnlockPlan) {
       else hi = mid
     }
     const len = sortedScalars.length
+    // Vault validation makes signed scalar windows disjoint. Only the two
+    // neighbours of the target on the circle can fall inside the gate bound.
     for (const candIdx of [lo % len, (lo - 1 + len) % len]) {
       const item = sortedScalars[candIdx]!
       const t = mod(d + item.s)
@@ -207,7 +215,8 @@ export function prepareBrowserSearch(vault: P2wshVaultJson, plan: UnlockPlan) {
         if (!found) return
         openings.push(found)
       }
-      const picks = pickPins(openings.map(({ index }) => index), scalars.length, vault.pins)
+      const entries = openings.map(({ index }) => index)
+      const picks = tagSelections ? tagSelections.choose(entries) : pickPins(entries, scalars.length, pins)
       if (!picks) return
       const groups: Uint8Array[][] = []
       for (const [i, { index, s, folded }] of openings.entries()) {
@@ -217,15 +226,16 @@ export function prepareBrowserSearch(vault: P2wshVaultJson, plan: UnlockPlan) {
         if (!a || !b) return
         const at = picks.indices[i]!
         groups.push([
-          ...(i < vault.pins ? [sha256(encodeDerSig(R, scalars[picks.tags[i]!]!))] : []),
+          ...(i < pins ? [sha256(encodeDerSig(R, scalars[picks.tags[i]!]!))] : []),
           encodeDerSig(R, folded), pubECDSA(keyBytes(a), true), encodeDerSig(R, scalars[index]!),
           pubECDSA(keyBytes(b), true), scriptNum.encode(BigInt(at)),
         ])
       }
       const signature = concatBytes(signECDSA(digests.at(-1)!, signingKey), Uint8Array.of(1))
+      const tags = tagSelections ? picks.tags.map(index => sha256(encodeDerSig(R, scalars[index]!))) : []
       return hex.encode(RawTx.encode({
         version: 2, lockTime: nonce, segwitFlag: true, inputs: [input], outputs: [output],
-        witnesses: [[signature, ...groups.reverse().flat(), script]],
+        witnesses: [[signature, ...tags, ...groups.reverse().flat(), script]],
       }))
     }
 

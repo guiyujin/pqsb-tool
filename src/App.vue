@@ -71,7 +71,7 @@ const walletConnectRef = ref<InstanceType<typeof UniSatConnect> | null>(null)
           <a href="https://mempool.space" target="_blank" rel="noopener noreferrer">Mempool.space ↗</a>
           <button type="button" class="text-link" @click="disclaimerRef?.reopen()">免责声明</button>
         </div>
-        <span class="footer-warn">实验性密码学协议（未经审计）· 妥善备份 lock.json，先小额验证再用于高价值资产</span>
+        <span class="footer-warn">实验性协议（未经审计）· 请妥善备份 lock.json，建议先小额测试</span>
       </footer>
     </main>
     <DisclaimerModal ref="disclaimerRef" />

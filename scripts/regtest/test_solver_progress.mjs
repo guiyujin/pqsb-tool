@@ -15,6 +15,8 @@ test('ETA is the average from now across levels', () => {
   assert.equal(estimateWait(100_000_000, 64), '不到 1 秒')
   assert.equal(estimateWait(100_000_000, 72), '不到 1 秒')
   assert.equal(estimateWait(100_000_000, 87), '39 分 36 秒')
+  assert.equal(estimateWait(100_000_000, 80, 'p2wsh-tags'), '2 秒')
+  assert.equal(estimateWait(1_000_000, 77, 'p2wsh-tags'), '31 秒')
   assert.equal(estimateWait(100_000_000, 0), '未知（自定义档位）')
   assert.equal(estimateWait(0), '测算中')
 })

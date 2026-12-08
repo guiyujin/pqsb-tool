@@ -7,7 +7,7 @@ import { Address, NETWORK, Transaction } from '@scure/btc-signer'
 import {
   PQSB_LEVELS,
   estimatePqsbWithdrawal,
-  generatePqsbVault,
+  generatePqsbPinsVault,
   getPqsbLevelSpec,
   pqsbSpendVsize,
   verifyVaultJson,
@@ -23,13 +23,13 @@ test('typed bit values select only an exact supported PQSB layout', () => {
   for (const level of [64, 72, 80, 87, 88, 95]) {
     const spec = getPqsbLevelSpec(level)
     assert.ok(spec)
-    assert.equal(generatePqsbVault('main', spec.level).level, level)
+    assert.equal(generatePqsbPinsVault('main', spec.level).level, level)
   }
   for (const value of ['', 81, 88.5, 96]) assert.equal(getPqsbLevelSpec(value), undefined)
 })
 
-test('generatePqsbVault produces valid p2wsh-pins vaults across all levels on mainnet', () => {
-  const s80 = generatePqsbVault('main', 80)
+test('generatePqsbPinsVault produces valid p2wsh-pins vaults across all levels on mainnet', () => {
+  const s80 = generatePqsbPinsVault('main', 80)
   assert.equal(s80.vault.lock, 'p2wsh-pins')
   assert.equal(s80.vault.network, 'main')
   assert.equal(s80.vault.pins, 4)
@@ -45,7 +45,7 @@ test('generatePqsbVault produces valid p2wsh-pins vaults across all levels on ma
 
   for (const level of [64, 72, 87, 88, 95]) {
     const spec = PQSB_LEVELS[level]
-    const summary = generatePqsbVault('main', level)
+    const summary = generatePqsbPinsVault('main', level)
     assert.equal(summary.level, level)
     assert.equal(summary.vault.scalars.length, spec.commitments)
     assert.equal(summary.vault.pins, spec.pins)
@@ -56,7 +56,7 @@ test('generatePqsbVault produces valid p2wsh-pins vaults across all levels on ma
 })
 
 test('verifyVaultJson rejects tampered scripts, scalars, and wrong networks', () => {
-  const s80 = generatePqsbVault('main', 80)
+  const s80 = generatePqsbPinsVault('main', 80)
   assert.throws(() => verifyVaultJson(s80.vault, 'test'), /不一致/)
 
   const tamperedScript = { ...s80.vault, script: s80.vault.script.replace(/^./, (c) => (c === '0' ? '1' : '0')) }
@@ -74,7 +74,7 @@ test('withdrawal estimate matches upstream P2TR sizing and rounds fees conservat
   for (const [level, size] of Object.entries(upstream)) {
     const spec = PQSB_LEVELS[level]
     assert.equal(pqsbSpendVsize(spec), size)
-    assert.equal(pqsbSpendVsize(generatePqsbVault('main', Number(level)).vault), size)
+    assert.equal(pqsbSpendVsize(generatePqsbPinsVault('main', Number(level)).vault), size)
   }
   assert.deepEqual(estimatePqsbWithdrawal(7345, 2.17, 1073), {
     fee: 2329, received: 5016, maxFeeRate: 6.33,
@@ -85,7 +85,7 @@ test('withdrawal estimate matches upstream P2TR sizing and rounds fees conservat
 })
 
 test('mainnet inscription createOrder and buildReveal lock payload into bc1q PQSB vault', () => {
-  const vault = generatePqsbVault('main', 80)
+  const vault = generatePqsbPinsVault('main', 80)
   const samplePngPath =
     '/Users/lichang/.gemini/antigravity/brain/d8708d88-e89e-4389-b5f5-c3ac7cd06d1c/browser_sandbox/downloads/0599.png'
   const payload = existsSync(samplePngPath)
